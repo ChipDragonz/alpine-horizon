@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>ALPINE HORIZON</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700;1,800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="gameContainer"></div>
+    <div id="speedVignette" class="speed-vignette"></div>
+    <div id="crashFlash" class="crash-flash"></div>
+
+    <!-- In-Game Minimal Telemetry HUD -->
+    <header id="hudTop" class="hud-top hidden">
+      <div class="hud-left">
+        <div class="progress-block">
+          <div class="progress-meta">
+            <span id="biomeVal" class="map-tag">ALPINE PASS</span>
+            <span class="dist-readout">
+              <strong id="distanceVal">0.00</strong>
+              <span class="dist-goal">/ 1000 KM</span>
+            </span>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+        <span id="fpsVal" class="fps-tag">-- FPS</span>
+      </div>
+
+      <nav class="hud-right" aria-label="Game controls">
+        <button id="mapBtn" class="micro-btn" type="button">MAP</button>
+        <button id="camBtn" class="micro-btn" type="button">CHASE</button>
+        <button id="timeBtn" class="micro-btn" type="button">DAY</button>
+        <button id="lightBtn" class="micro-btn" type="button">LIGHTS</button>
+        <button id="paintBtn" class="micro-btn" type="button">PAINT</button>
+        <button id="qualityBtn" class="micro-btn" type="button">MED</button>
+        <button id="muteBtn" class="micro-btn" type="button">SFX</button>
+        <button id="langBtn" class="micro-btn" type="button">ENG</button>
+        <button id="pauseBtn" class="micro-btn micro-btn-menu" type="button">MENU</button>
+      </nav>
+    </header>
+
+    <!-- Rally Co-Driver Sharp Turn Warning -->
+    <div id="turnAlert" class="turn-alert hidden" aria-live="polite">
+      <svg class="turn-arrow" viewBox="0 0 28 24" aria-hidden="true">
+        <path d="M16 3L6 12l10 9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="square" />
+        <path d="M24 3L14 12l10 9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="square" />
+      </svg>
+      <span id="turnLabel">SHARP LEFT</span>
+    </div>
+
+    <div id="toastArea" class="toast-area"></div>
+
+    <!-- Bottom-Left Ghost Track Radar -->
+    <div id="minimapWrap" class="minimap-wrap hidden">
+      <svg id="minimapSvg" viewBox="-60 -116 120 132" class="minimap-svg" aria-hidden="true">
+        <path id="minimapRoadGlow" class="minimap-road-glow" d="" />
+        <path id="minimapRoad" class="minimap-road" d="" />
+        <polygon points="0,-7 -4.5,5 0,2.2 4.5,5" class="minimap-player" />
+      </svg>
+    </div>
+
+    <!-- Bottom-Right GT7-Style Motorsport Telemetry -->
+    <div id="cluster" class="cluster hidden">
+      <div id="rpmStrip" class="rpm-strip" aria-hidden="true"></div>
+      <div class="telemetry-row">
+        <div id="gearVal" class="gear-box">N</div>
+        <div class="speed-group">
+          <span id="speedVal" class="speed-num">0</span>
+          <span class="speed-unit">KM/H</span>
+        </div>
+      </div>
+      <div class="nos-row">
+        <span class="nos-label">NOS</span>
+        <div class="nos-track"><div id="nitroFill" class="nos-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- Full-Bleed Console-Style Title / Pause Overlay -->
+    <section id="overlay" class="overlay">
+      <div class="title-scrim"></div>
+
+      <div class="title-brand">
+        <div class="brand-line"></div>
+        <h1 class="brand-title">ALPINE<br /><span>HORIZON</span></h1>
+      </div>
+
+      <div class="title-bottom">
+        <div class="title-bar">
+          <div class="bar-group">
+            <span id="lblMap" class="bar-label">MAP</span>
+            <div id="mapPicker" class="bar-chips"></div>
+          </div>
+          <div class="bar-divider"></div>
+          <div class="bar-group">
+            <span id="lblPaint" class="bar-label">PAINT</span>
+            <div id="paintPicker" class="paint-row"></div>
+          </div>
+          <div class="bar-divider"></div>
+          <div class="bar-group">
+            <span id="lblGfx" class="bar-label">GFX</span>
+            <div class="bar-chips">
+              <button class="q-opt" type="button" data-quality="low">LOW</button>
+              <button class="q-opt active" type="button" data-quality="medium">MED</button>
+              <button class="q-opt" type="button" data-quality="high">HIGH</button>
+              <button class="q-opt" type="button" data-quality="ultra">ULTRA</button>
+            </div>
+          </div>
+          <button id="langBtnTitle" class="micro-btn micro-btn-menu" type="button">ENG</button>
+          <button id="startBtn" class="play-cta" type="button">PLAY</button>
+        </div>
+
+        <div id="keyHint" class="key-hint">
+          <span><b>W / S</b> GAS / BRAKE</span>
+          <span><b>A / D</b> STEER</span>
+          <span><b>SHIFT</b> DRIFT</span>
+          <span><b>SPACE</b> NITRO</span>
+          <span><b>C</b> CAM</span>
+          <span><b>B</b> MAP</span>
+          <span><b>T</b> TIME</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Crash / 1000km Finish Overlay -->
+    <section id="endOverlay" class="end-overlay hidden">
+      <div class="end-panel">
+        <div id="endKicker" class="end-kicker">BARRIER IMPACT</div>
+        <h2 id="endTitle" class="end-title">WRECKED</h2>
+        <div class="end-stat">
+          <strong id="endDist">0.00</strong>
+          <span>/ 1000.00 KM</span>
+        </div>
+        <div class="end-actions">
+          <button id="retryBtn" class="play-cta" type="button">RESTART</button>
+        </div>
+        <div id="endHint" class="end-hint">Auto restarting from 0.00 km in 2s — press R or ENTER</div>
+      </div>
+    </section>
+
+    <!-- Touch Controls (shown only on mobile / touch) -->
+    <div id="touchControls" class="touch-controls hidden">
+      <div class="touch-left">
+        <button id="leftBtn" class="t-btn" type="button" aria-label="Steer Left">◀</button>
+        <button id="rightBtn" class="t-btn" type="button" aria-label="Steer Right">▶</button>
+      </div>
+      <div class="touch-right">
+        <button id="nitroBtn" class="t-btn t-nos" type="button">NOS</button>
+        <button id="brakeBtn" class="t-btn t-brk" type="button">DRIFT</button>
+        <button id="gasBtn" class="t-btn t-gas" type="button">GAS</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
