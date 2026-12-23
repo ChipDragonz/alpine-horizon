@@ -1,0 +1,2123 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  ROAD_WIDTH,
+  SHOULDER_WIDTH,
+  GUARDRAIL_X,
+  roadCenterX,
+  roadSlopeX,
+  roadElevationY,
+  roadSlopeY,
+  sampleTerrainOffsetY,
+  getBiomeForDistance,
+  getBiomeById,
+} from '../core/config.js';
+import {
+  createAsphaltPBR,
+  createTerrainDetailTexture,
+  createGuardrailPBR,
+  createWaterBumpTexture,
+  createCloudTexture,
+  createGantrySignTexture,
+  createBarkTexture,
+  createPineBoughTexture,
+  createLeafClusterTexture,
+  createSakuraClusterTexture,
+  createCypressSprigTexture,
+} from '../core/textures.js';
+
+function makeCurvedLeafCard(w, h, bend = 0.25) {
+  const geo = new THREE.PlaneGeometry(w, h, 2, 2);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const nx = x / (w * 0.5);
+    const ny = y / (h * 0.5);
+    pos.setZ(i, -(nx * nx * 0.35 + ny * ny * 0.65) * bend);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildAlphaPineCanopyGeo() {
+  const cards = [];
+  // 5 spiraled tiers of drooping radiating pine-needle bough cards + top tuft
+  const tiers = [
+    { y: 2.35, count: 6, w: 3.1, h: 3.0, droop: 1.24, r: 0.9 },
+    { y: 3.9, count: 6, w: 2.65, h: 2.6, droop: 1.12, r: 0.72 },
+    { y: 5.3, count: 5, w: 2.15, h: 2.25, droop: 0.98, r: 0.54 },
+    { y: 6.65, count: 4, w: 1.65, h: 1.9, droop: 0.82, r: 0.35 },
+    { y: 7.85, count: 3, w: 1.15, h: 1.5, droop: 0.56, r: 0.16 },
+  ];
+  for (let t = 0; t < tiers.length; t++) {
+    const tr = tiers[t];
+    for (let i = 0; i < tr.count; i++) {
+      const ang = (i / tr.count) * Math.PI * 2 + t * 0.61;
+      const g = makeCurvedLeafCard(tr.w, tr.h, 0.28);
+      g.translate(0, tr.h * 0.42, 0);
+      g.rotateX(tr.droop);
+      g.translate(0, 0, tr.r);
+      g.rotateY(ang);
+      g.translate(0, tr.y, 0);
+      cards.push(g);
+    }
+  }
+  // Vertical crossed tip sprig
+  for (let i = 0; i < 2; i++) {
+    const g = makeCurvedLeafCard(1.1, 1.85, 0.08);
+    g.rotateY((i * Math.PI) / 2);
+    g.translate(0, 8.85, 0);
+    cards.push(g);
+  }
+  return mergeGeometries(cards);
+}
+
+function buildLeafyCrownCardsGeo() {
+  const cards = [];
+  // 24 multi-angle overlapping curved leaf-cluster cards arranged naturally on branch tips
+  const rings = [
+    { y: 4.5, count: 8, rad: 2.15, size: 2.6, tilt: 0.52 },
+    { y: 5.55, count: 7, rad: 1.55, size: 2.55, tilt: 0.36 },
+    { y: 6.5, count: 5, rad: 0.85, size: 2.35, tilt: 0.18 },
+    { y: 5.15, count: 4, rad: 0.15, size: 2.75, tilt: 0.05 },
+  ];
+  for (let r = 0; r < rings.length; r++) {
+    const rg = rings[r];
+    for (let i = 0; i < rg.count; i++) {
+      const ang = (i / rg.count) * Math.PI * 2 + r * 0.83;
+      const g = makeCurvedLeafCard(rg.size, rg.size, 0.36);
+      const jitterY = Math.sin(i * 3.1 + r * 1.7) * 0.32;
+      g.rotateZ(Math.sin(i * 2.4 + r) * 0.45);
+      g.rotateX(-rg.tilt + Math.cos(i * 1.9 + r) * 0.35);
+      g.rotateY(ang);
+      g.translate(Math.sin(ang) * rg.rad, rg.y + jitterY, Math.cos(ang) * rg.rad);
+      cards.push(g);
+    }
+  }
+  return mergeGeometries(cards);
+}
+
+function buildCypressCardsGeo() {
+  const cards = [];
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI;
+    const g = makeCurvedLeafCard(2.65, 9.2, 0.18);
+    g.rotateY(ang);
+    g.translate(0, 5.4, 0);
+    cards.push(g);
+  }
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + 0.35;
+    const g = makeCurvedLeafCard(2.2, 5.4, 0.25);
+    g.rotateX(0.18);
+    g.translate(0, 4.3, 0.52);
+    g.rotateY(ang);
+    cards.push(g);
+  }
+  return mergeGeometries(cards);
+}
+
+const HALF_ROAD = ROAD_WIDTH * 0.5;
+const SHOULDER_OUTER = GUARDRAIL_X + 0.55;
+const SHOULDER_SKIRT = GUARDRAIL_X + 1.05;
+const RAIL_TOP_Y = 0.78;
+const RAIL_BOT_Y = 0.42;
+const LAKE_INNER_LAT = 16.5;
+const LAKE_OUTER_LAT = 88.5;
+const LAKE_OFFSET_Y = -2.15;
+const GANTRY_SPACING = 450;
+
+const ROAD_TILE_Z = 18;
+const SHOULDER_TILE_Z = 12;
+const RAIL_TILE_Z = 8;
+const TERRAIN_TILE_Z = 24;
+const WATER_TILE_Z = 32;
+
+const _dummy = new THREE.Object3D();
+const _mat4 = new THREE.Matrix4();
+const _color = new THREE.Color();
+const _colorAlt = new THREE.Color();
+const _tmpColor = new THREE.Color();
+
+// Fast deterministic integer hash returning [0, 1)
+function hash1(n, salt = 0) {
+  let x = (Math.imul(n | 0, 374761393) + Math.imul(salt | 0, 668265263)) | 0;
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  x = x ^ (x >>> 16);
+  return (x >>> 0) / 4294967296;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpArr3(out, a, b, t) {
+  out[0] = a[0] + (b[0] - a[0]) * t;
+  out[1] = a[1] + (b[1] - a[1]) * t;
+  out[2] = a[2] + (b[2] - a[2]) * t;
+  return out;
+}
+
+function unwrapTexture(res, preferredKey = 'map') {
+  if (!res) return null;
+  if (res.isTexture) return res;
+  return res[preferredKey] || res.map || res.bumpMap || null;
+}
+
+function safeRepeat(tex, clampT = false) {
+  if (!tex) return;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = clampT ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+}
+
+function safeUvBase(z, period) {
+  return Math.floor(z / period) * period;
+}
+
+function disposeObjectTextures(obj, seen) {
+  if (!obj) return;
+  if (obj.isTexture) {
+    if (!seen.has(obj)) {
+      seen.add(obj);
+      obj.dispose();
+    }
+    return;
+  }
+  if (typeof obj === 'object') {
+    for (const val of Object.values(obj)) {
+      if (val && val.isTexture && !seen.has(val)) {
+        seen.add(val);
+        val.dispose();
+      }
+    }
+  }
+}
+
+// Smoothly blends biome palettes across 1500m transitions, or returns forced map biome
+function sampleBlendedBiome(distMeters, forcedBiomeId = null) {
+  if (forcedBiomeId && forcedBiomeId !== 'auto') {
+    const fixed = getBiomeById(forcedBiomeId);
+    if (fixed) {
+      return {
+        grass: fixed.grass,
+        meadow: fixed.meadow,
+        rock: fixed.rock,
+        snow: fixed.snow,
+        foliage: fixed.foliage,
+        foliageAlt: fixed.foliageAlt,
+        snowShift: fixed.snowShift ?? 0,
+      };
+    }
+  }
+  const d = Math.max(0, distMeters);
+  const blendHalf = 130;
+  const bA = getBiomeForDistance(Math.max(0, d - blendHalf));
+  const bB = getBiomeForDistance(d + blendHalf);
+  if (bA.id === bB.id) {
+    return {
+      grass: bA.grass,
+      meadow: bA.meadow,
+      rock: bA.rock,
+      snow: bA.snow,
+      foliage: bA.foliage,
+      foliageAlt: bA.foliageAlt,
+      snowShift: bA.snowShift ?? (bA.id === 'glacier' ? -15 : bA.id === 'autumn' ? 4 : 0),
+    };
+  }
+  const mod = d % 1500;
+  const distToBoundary = mod > 750 ? mod - 1500 : mod;
+  const t = smoothstep(-blendHalf, blendHalf, distToBoundary);
+  return {
+    grass: lerpArr3([0, 0, 0], bA.grass, bB.grass, t),
+    meadow: lerpArr3([0, 0, 0], bA.meadow, bB.meadow, t),
+    rock: lerpArr3([0, 0, 0], bA.rock, bB.rock, t),
+    snow: lerpArr3([0, 0, 0], bA.snow, bB.snow, t),
+    foliage: _color.setHex(bA.foliage).lerp(_colorAlt.setHex(bB.foliage), t).getHex(),
+    foliageAlt: _color.setHex(bA.foliageAlt).lerp(_colorAlt.setHex(bB.foliageAlt), t).getHex(),
+    snowShift: lerp(bA.snowShift ?? 0, bB.snowShift ?? 0, t),
+  };
+}
+
+function createLampPoolTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0.0, 'rgba(255, 224, 155, 0.85)');
+  g.addColorStop(0.28, 'rgba(255, 194, 110, 0.42)');
+  g.addColorStop(0.62, 'rgba(255, 156, 70, 0.12)');
+  g.addColorStop(1.0, 'rgba(255, 130, 40, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createBoulderGeometry() {
+  const geo = new THREE.IcosahedronGeometry(1.0, 1);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Hash quantized position so coincident shared vertices stay welded (zero cracks)
+    const key =
+      Math.round(x * 100) * 73856093 ^
+      Math.round(y * 100) * 19349663 ^
+      Math.round(z * 100) * 83492791;
+    const n = 0.78 + hash1(key, 17) * 0.42;
+    const flatten = y < -0.1 ? 0.62 : 0.86;
+    pos.setXYZ(i, x * n, y * n * flatten, z * n);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createLampArmGeometry() {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 6.2, 0),
+    new THREE.Vector3(0.18, 7.15, 0),
+    new THREE.Vector3(0.95, 7.62, 0),
+    new THREE.Vector3(2.15, 7.68, 0),
+  ]);
+  return new THREE.TubeGeometry(curve, 10, 0.075, 6, false);
+}
+
+// Compute lateral offset along terrain width, distributing extra density near shoreline & cliffs
+function terrainLateralOffset(col, terrainCols, side) {
+  const u = col / terrainCols;
+  if (side < 0) {
+    // Left mountain wall: tight near road cut, stretching high up to snowy alpine ridge
+    const dist = Math.pow(u, 1.55) * 265;
+    return -(GUARDRAIL_X - 0.12) - dist;
+  }
+  // Right valley: dedicated shoreline bank -> lake basin -> rising far mountain peaks
+  let dist;
+  if (u <= 0.2) {
+    dist = (u / 0.2) * 11.8;
+  } else if (u <= 0.48) {
+    const t = (u - 0.2) / 0.28;
+    dist = 11.8 + t * 65.5;
+  } else {
+    const t = (u - 0.48) / 0.52;
+    dist = 77.3 + Math.pow(t, 1.38) * 208;
+  }
+  return (GUARDRAIL_X - 0.12) + dist;
+}
+
+export class InfiniteWorld {
+  constructor(scene, quality, timePreset, maxAniso = 4) {
+    this.scene = scene;
+    this.quality = quality;
+    this.timePreset = timePreset;
+    this.maxAniso = maxAniso;
+    this.lampsOn = Boolean(timePreset?.lampsOn);
+    this.elapsed = 0;
+    this.forcedBiomeId = 'auto';
+
+    this.root = new THREE.Group();
+    this.root.name = 'InfiniteWorldRoot';
+    this.scene.add(this.root);
+
+    this.dynamicGroup = new THREE.Group();
+    this.dynamicGroup.name = 'DynamicWorldChunks';
+    this.root.add(this.dynamicGroup);
+
+    // Persistent procedural textures shared across quality rebuilds
+    this._rawAsphalt = createAsphaltPBR(maxAniso);
+    this._rawGuardrail = createGuardrailPBR(maxAniso);
+    this._rawTerrainDetail = createTerrainDetailTexture(maxAniso);
+    this._rawWaterBump = createWaterBumpTexture(maxAniso);
+    this._cloudTex = createCloudTexture();
+    this._lampPoolTex = createLampPoolTexture();
+
+    this.asphaltMap = unwrapTexture(this._rawAsphalt, 'map');
+    this.asphaltRough = this._rawAsphalt?.roughnessMap || null;
+    this.asphaltBump = this._rawAsphalt?.bumpMap || null;
+    this.asphaltNormal = this._rawAsphalt?.normalMap || null;
+
+    this.railMap = unwrapTexture(this._rawGuardrail, 'map');
+    this.railRough = this._rawGuardrail?.roughnessMap || null;
+    this.railMetal = this._rawGuardrail?.metalnessMap || null;
+    this.railBump = this._rawGuardrail?.bumpMap || null;
+
+    this.terrainDetailTex = unwrapTexture(this._rawTerrainDetail, 'map');
+    this.waterBumpTex = unwrapTexture(this._rawWaterBump, 'bumpMap') || unwrapTexture(this._rawWaterBump, 'map');
+
+    safeRepeat(this.asphaltMap);
+    safeRepeat(this.asphaltRough);
+    safeRepeat(this.asphaltBump);
+    safeRepeat(this.asphaltNormal);
+    safeRepeat(this.railMap, true);
+    safeRepeat(this.railRough, true);
+    safeRepeat(this.railMetal, true);
+    safeRepeat(this.railBump, true);
+    safeRepeat(this.terrainDetailTex);
+    safeRepeat(this.waterBumpTex);
+
+    if (this.terrainDetailTex) {
+      this.terrainDetailTex.colorSpace = THREE.SRGBColorSpace;
+    }
+
+    this._lastSnapZ = null;
+    this._lastBiomeKey = '';
+    this._gantries = [];
+    this._disposables = [];
+
+    this._buildSkyDome();
+    this._buildHorizonRing();
+    this._buildMaterials();
+    this._buildDynamicWorld(quality);
+
+    if (timePreset) this.applyTimePreset(timePreset);
+    this.update(0, 0, 0);
+  }
+
+  _buildSkyDome() {
+    this.skyUniforms = {
+      uZenith: { value: new THREE.Color(0x165fae) },
+      uMid: { value: new THREE.Color(0x5ca4e0) },
+      uHorizon: { value: new THREE.Color(0xd8edff) },
+      uSunColor: { value: new THREE.Color(0xfffaf0) },
+      uSunGlow: { value: new THREE.Color(0xffe8ba) },
+      uSunDir: { value: new THREE.Vector3(0.38, 0.62, -0.68).normalize() },
+      uStarStrength: { value: 0.0 },
+      uCloudColor: { value: new THREE.Color(0xffffff) },
+      uCloudOpacity: { value: 0.5 },
+      uIsNight: { value: 0.0 },
+      uTime: { value: 0.0 },
+    };
+
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vWorldDir = position;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uZenith;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunGlow;
+        uniform vec3 uSunDir;
+        uniform float uStarStrength;
+        uniform vec3 uCloudColor;
+        uniform float uCloudOpacity;
+        uniform float uIsNight;
+        uniform float uTime;
+
+        varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float fbm(vec2 p) {
+          float s = 0.0;
+          float amp = 0.5;
+          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          for (int i = 0; i < 4; i++) {
+            s += amp * vnoise(p);
+            p = rot * p * 2.03 + vec2(13.1, 7.7);
+            amp *= 0.5;
+          }
+          return s;
+        }
+
+        float starField(vec3 dir, float time) {
+          // Cube-like UV projection to eliminate polar distortion
+          vec3 a = abs(dir);
+          vec2 uv;
+          float face;
+          if (a.y >= a.x && a.y >= a.z) {
+            uv = dir.xz / max(a.y, 0.001);
+            face = 1.0;
+          } else if (a.x >= a.z) {
+            uv = dir.yz / max(a.x, 0.001);
+            face = 2.0;
+          } else {
+            uv = dir.xy / max(a.z, 0.001);
+            face = 3.0;
+          }
+          vec2 grid = uv * 68.0 + face * 17.3;
+          vec2 id = floor(grid);
+          vec2 gv = fract(grid) - 0.5;
+          float rnd = hash21(id);
+          if (rnd < 0.915) return 0.0;
+          float bright = (rnd - 0.915) / 0.085;
+          vec2 offset = (vec2(hash21(id + 3.1), hash21(id + 9.7)) - 0.5) * 0.62;
+          float d = length(gv - offset);
+          float twinkle = 0.68 + 0.32 * sin(time * (1.8 + bright * 4.0) + rnd * 62.8);
+          float core = smoothstep(0.14, 0.0, d);
+          return core * (0.45 + 0.55 * bright) * twinkle;
+        }
+
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = dir.y;
+          float up = max(h, 0.0);
+
+          // Rayleigh gradient: Horizon -> Mid -> Zenith
+          float tMid = smoothstep(0.0, 0.34, up);
+          float tZen = smoothstep(0.24, 0.92, up);
+          vec3 sky = mix(uHorizon, uMid, tMid);
+          sky = mix(sky, uZenith, tZen);
+
+          // Slightly deeper tone below horizon
+          if (h < 0.0) {
+            sky = mix(uHorizon * 0.92, uMid * 0.52, clamp(-h * 3.0, 0.0, 1.0));
+          }
+
+          // Mie forward scattering halo around sun/moon
+          vec3 sDir = normalize(uSunDir);
+          float mu = max(dot(dir, sDir), 0.0001);
+          float horizonBand = exp(-abs(h) * 5.2);
+          float mieWide = pow(mu, 5.0) * 0.42 * (0.55 + 0.45 * horizonBand);
+          float mieTight = pow(mu, 36.0) * 0.65;
+          sky += uSunGlow * (mieWide + mieTight) * mix(1.0, 0.36, uIsNight);
+
+          // Crisp horizon golden/mist band
+          sky = mix(sky, uHorizon * 1.05, pow(max(1.0 - up, 0.0001), 7.5) * 0.48 * step(-0.08, h));
+
+          // Sun disc or crescent moon
+          float sunAngle = acos(clamp(dot(dir, sDir), -1.0, 1.0));
+          if (uIsNight < 0.5) {
+            float disc = smoothstep(0.044, 0.032, sunAngle);
+            float corona = smoothstep(0.20, 0.02, sunAngle) * 0.35;
+            sky += uSunColor * (disc * 2.2 + corona);
+          } else {
+            // Crescent moon using offset shadow sphere
+            float moonMask = smoothstep(0.040, 0.033, sunAngle);
+            vec3 sideRef = abs(sDir.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : normalize(cross(sDir, vec3(0.0, 1.0, 0.0)));
+            vec3 cutDir = normalize(sDir + sideRef * 0.017 + vec3(0.0, 0.012, 0.0));
+            float cutAngle = acos(clamp(dot(dir, cutDir), -1.0, 1.0));
+            float shadow = smoothstep(0.032, 0.039, cutAngle);
+            float moonGlow = pow(mu, 24.0) * 0.28 + smoothstep(0.14, 0.02, sunAngle) * 0.22;
+            sky += uSunGlow * moonGlow;
+            sky += uSunColor * moonMask * shadow * 1.45;
+          }
+
+          // Twinkling starfield
+          if (uStarStrength > 0.005 && h > 0.01) {
+            float starFade = smoothstep(0.03, 0.26, h) * (1.0 - smoothstep(0.02, 0.16, sunAngle));
+            float st = starField(dir, uTime);
+            sky += vec3(0.86, 0.92, 1.0) * st * uStarStrength * starFade * 1.25;
+          }
+
+          // Subtle high-altitude wispy animated FBM cirrus clouds
+          if (h > 0.02) {
+            vec2 cloudUV = dir.xz / (h + 0.19) * 1.45 + vec2(uTime * 0.008, uTime * 0.0045);
+            float c1 = fbm(cloudUV);
+            float c2 = fbm(cloudUV * 2.2 - vec2(uTime * 0.004, -uTime * 0.006));
+            float wisps = smoothstep(0.49, 0.80, c1 * 0.72 + c2 * 0.28);
+            float cloudFade = smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.68, 0.98, h) * 0.25);
+            vec3 cLit = mix(uCloudColor, uSunGlow * 1.15, pow(mu, 4.0) * 0.45);
+            sky = mix(sky, cLit, wisps * cloudFade * uCloudOpacity * 0.62);
+          }
+
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    });
+
+    const skyGeo = new THREE.SphereGeometry(900, 40, 24);
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.name = 'SkyDome';
+    this.skyDome.frustumCulled = false;
+    this.skyDome.renderOrder = -10;
+    this.root.add(this.skyDome);
+  }
+
+  // Distant circular alpine mountain silhouette ring (128-seg craggy ridged peaks)
+  _buildHorizonRing() {
+    const radialSegs = 128;
+    const radius = 560;
+    const positions = new Float32Array((radialSegs + 1) * 2 * 3);
+    const colors = new Float32Array((radialSegs + 1) * 2 * 3);
+    const indices = [];
+
+    for (let i = 0; i <= radialSegs; i++) {
+      const a = (i / radialSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const passGap = 0.42 + 0.58 * Math.pow(Math.abs(ca), 1.25);
+      const r1 = 1.0 - Math.abs(Math.sin(a * 5.0 + 0.4));
+      const r2 = 1.0 - Math.abs(Math.cos(a * 11.0 - 1.1));
+      const r3 = 1.0 - Math.abs(Math.sin(a * 23.0 + 2.3));
+      const jagged = r1 * r1 * 0.52 + r2 * r2 * 0.30 + r3 * r3 * 0.18;
+      const peakH = 44 + passGap * (72 + jagged * 148);
+
+      const topIdx = i * 2;
+      const botIdx = topIdx + 1;
+      positions[topIdx * 3] = ca * radius;
+      positions[topIdx * 3 + 1] = peakH;
+      positions[topIdx * 3 + 2] = sa * radius;
+
+      positions[botIdx * 3] = ca * (radius - 28);
+      positions[botIdx * 3 + 1] = -85;
+      positions[botIdx * 3 + 2] = sa * (radius - 28);
+
+      if (i < radialSegs) {
+        const a0 = topIdx;
+        const a1 = botIdx;
+        const b0 = topIdx + 2;
+        const b1 = botIdx + 2;
+        indices.push(a0, a1, b0, b0, a1, b1);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+
+    this.horizonRing = new THREE.Mesh(geo, mat);
+    this.horizonRing.name = 'HorizonMountainRing';
+    this.horizonRing.frustumCulled = false;
+    this.root.add(this.horizonRing);
+    this._updateHorizonColors(0);
+  }
+
+  _updateHorizonColors(distMeters) {
+    const b = sampleBlendedBiome(distMeters, this.forcedBiomeId);
+    const colAttr = this.horizonRing.geometry.attributes.color;
+    const posAttr = this.horizonRing.geometry.attributes.position;
+    const count = posAttr.count;
+    for (let i = 0; i < count; i++) {
+      const y = posAttr.getY(i);
+      if (y > 20) {
+        const snowMix = smoothstep(75 + b.snowShift * 0.6, 138 + b.snowShift * 0.6, y);
+        colAttr.setXYZ(
+          i,
+          lerp(b.rock[0] * 1.05, b.snow[0], snowMix),
+          lerp(b.rock[1] * 1.05, b.snow[1], snowMix),
+          lerp(b.rock[2] * 1.12, b.snow[2], snowMix)
+        );
+      } else {
+        colAttr.setXYZ(i, b.grass[0] * 0.72, b.grass[1] * 0.74, b.grass[2] * 0.80);
+      }
+    }
+    colAttr.needsUpdate = true;
+  }
+
+  _buildMaterials() {
+    this.roadMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.asphaltMap || null,
+      roughnessMap: this.asphaltRough || null,
+      bumpMap: this.asphaltBump || null,
+      bumpScale: 0.03,
+      normalMap: this.asphaltNormal || null,
+      roughness: this.asphaltRough ? 1.0 : 0.86,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+
+    this.shoulderMat = new THREE.MeshStandardMaterial({
+      color: 0x9ca4ad,
+      map: this.terrainDetailTex || null,
+      roughness: 0.92,
+      metalness: 0.03,
+      side: THREE.DoubleSide,
+    });
+
+    this.railMat = new THREE.MeshStandardMaterial({
+      color: this.railMap ? 0xffffff : 0xc6cdd6,
+      map: this.railMap || null,
+      roughnessMap: this.railRough || null,
+      metalnessMap: this.railMetal || null,
+      bumpMap: this.railBump || null,
+      bumpScale: 0.04,
+      roughness: this.railRough ? 1.0 : 0.36,
+      metalness: this.railMetal ? 1.0 : 0.68,
+      side: THREE.DoubleSide,
+    });
+
+    this.postMat = new THREE.MeshStandardMaterial({
+      color: 0x76808c,
+      roughness: 0.48,
+      metalness: 0.72,
+    });
+
+    this.reflectorAmberMat = new THREE.MeshStandardMaterial({
+      color: 0xffaa22,
+      emissive: 0xff9900,
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+      metalness: 0.1,
+    });
+
+    this.reflectorWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xf2f8ff,
+      emissive: 0xdbeeff,
+      emissiveIntensity: 1.25,
+      roughness: 0.25,
+      metalness: 0.1,
+    });
+
+    this.lampPoleMat = new THREE.MeshStandardMaterial({
+      color: 0x8d97a4,
+      roughness: 0.42,
+      metalness: 0.72,
+    });
+
+    this.lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfff0d0,
+      emissive: 0xffbe63,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+      metalness: 0.05,
+    });
+
+    this.lampPoolMat = new THREE.MeshBasicMaterial({
+      map: this._lampPoolTex,
+      color: 0xffcb78,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.terrainMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: this.terrainDetailTex || null,
+      bumpMap: this.terrainDetailTex || null,
+      bumpScale: 1.25,
+      roughness: 0.94,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+
+    this.lakeMat = new THREE.MeshStandardMaterial({
+      color: 0x195c8c,
+      bumpMap: this.waterBumpTex || null,
+      bumpScale: 0.32,
+      roughness: 0.17,
+      metalness: 0.44,
+      envMapIntensity: 1.35,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+    });
+
+    this.barkTex = createBarkTexture();
+    this.pineBoughTex = createPineBoughTexture();
+    this.leafClusterTex = createLeafClusterTexture();
+    this.sakuraClusterTex = createSakuraClusterTexture();
+    this.cypressSprigTex = createCypressSprigTexture();
+
+    this.trunkMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.barkTex,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+
+    // IMPORTANT: vertexColors MUST be false so InstancedMesh.setColorAt multiplies cleanly!
+    this.foliageMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.pineBoughTex,
+      alphaTest: 0.34,
+      vertexColors: false,
+      roughness: 0.84,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+
+    this.leafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.leafClusterTex,
+      alphaTest: 0.38,
+      vertexColors: false,
+      roughness: 0.78,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+
+    this.sakuraBlossomMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.sakuraClusterTex,
+      alphaTest: 0.36,
+      vertexColors: false,
+      roughness: 0.76,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+
+    this.cypressLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.cypressSprigTex,
+      alphaTest: 0.34,
+      vertexColors: false,
+      roughness: 0.85,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+
+    this.boulderMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: false,
+      roughness: 0.92,
+      metalness: 0.04,
+      flatShading: true,
+    });
+
+    this.cloudMat = new THREE.MeshBasicMaterial({
+      map: this._cloudTex || null,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+
+    this.gantrySteelMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa4b2,
+      roughness: 0.42,
+      metalness: 0.74,
+    });
+
+    this.gantryFootingMat = new THREE.MeshStandardMaterial({
+      color: 0x767d87,
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+
+    this.gantryBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xffb347,
+      emissive: 0xff8c1a,
+      emissiveIntensity: 1.2,
+      roughness: 0.3,
+    });
+  }
+
+  _trackDisposable(res) {
+    if (res) this._disposables.push(res);
+    return res;
+  }
+
+  _clearDynamicWorld() {
+    while (this.dynamicGroup.children.length > 0) {
+      const child = this.dynamicGroup.children[0];
+      this.dynamicGroup.remove(child);
+      if (child.isInstancedMesh && typeof child.dispose === 'function') {
+        child.dispose();
+      }
+    }
+    for (const g of this._gantries) {
+      if (g.signTex) g.signTex.dispose();
+      if (g.signMat) g.signMat.dispose();
+    }
+    this._gantries = [];
+    for (const d of this._disposables) {
+      if (d && typeof d.dispose === 'function') d.dispose();
+    }
+    this._disposables = [];
+    this._lastSnapZ = null;
+    this._lastBiomeKey = '';
+  }
+
+  _createStripMesh(rows, cols, mat, name, receiveShadow = false) {
+    const vertCount = (rows + 1) * (cols + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices = new Uint32Array(rows * cols * 6);
+
+    let ptr = 0;
+    const stride = cols + 1;
+    // Winding (a, c, b, b, c, d) yields +Y upward normals when x increases with col & z increases with row
+    for (let i = 0; i < rows; i++) {
+      for (let j = 0; j < cols; j++) {
+        const a = i * stride + j;
+        const b = a + 1;
+        const c = (i + 1) * stride + j;
+        const d = c + 1;
+        indices[ptr++] = a;
+        indices[ptr++] = c;
+        indices[ptr++] = b;
+        indices[ptr++] = b;
+        indices[ptr++] = c;
+        indices[ptr++] = d;
+      }
+    }
+
+    const geo = this._trackDisposable(new THREE.BufferGeometry());
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = receiveShadow;
+    this.dynamicGroup.add(mesh);
+    return mesh;
+  }
+
+  _buildDynamicWorld(quality) {
+    this._clearDynamicWorld();
+    this.quality = quality;
+
+    const segCount = Math.max(24, quality.segCount || 64);
+    const segLen = Math.max(6, quality.segLen || 10);
+    const terrainCols = Math.max(8, quality.terrainCols || 14);
+    const behindSegs = Math.max(7, Math.floor(segCount * 0.16));
+    const aheadSegs = segCount - behindSegs;
+
+    this.segCount = segCount;
+    this.segLen = segLen;
+    this.terrainCols = terrainCols;
+    this.behindDist = behindSegs * segLen;
+    this.aheadDist = aheadSegs * segLen;
+    this.totalSpan = segCount * segLen;
+
+    // 1. Highway corridor strips
+    this.roadMesh = this._createStripMesh(segCount, 1, this.roadMat, 'RoadStrip', true);
+    this.shoulderL = this._createStripMesh(segCount, 3, this.shoulderMat, 'ShoulderLeft', true);
+    this.shoulderR = this._createStripMesh(segCount, 3, this.shoulderMat, 'ShoulderRight', true);
+    this.railL = this._createStripMesh(segCount, 3, this.railMat, 'GuardrailLeft', false);
+    this.railR = this._createStripMesh(segCount, 3, this.railMat, 'GuardrailRight', false);
+
+    // 2. Seamless biome vertex-colored alpine terrains
+    this.terrainL = this._createStripMesh(segCount, terrainCols, this.terrainMat, 'TerrainLeft', true);
+    this.terrainR = this._createStripMesh(segCount, terrainCols, this.terrainMat, 'TerrainRight', true);
+    const colorCount = (segCount + 1) * (terrainCols + 1) * 3;
+    this.terrainL.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colorCount), 3));
+    this.terrainR.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colorCount), 3));
+
+    // 3. Curved alpine valley lake (right side only!)
+    this.lakeMesh = this._createStripMesh(segCount, 3, this.lakeMat, 'AlpineLakeStrip', false);
+
+    // 4. Instanced guardrail posts & cat-eye reflectors
+    const postPairs = Math.max(12, Math.floor((quality.postCount || 72) * 0.5));
+    this.postPairs = postPairs;
+    this.postCount = postPairs * 2;
+    this.postSpacing = this.totalSpan / postPairs;
+
+    const postGeo = this._trackDisposable(new THREE.BoxGeometry(0.11, 0.96, 0.11));
+    this.postsMesh = new THREE.InstancedMesh(postGeo, this.postMat, this.postCount);
+    this.postsMesh.name = 'GuardrailPosts';
+    this.postsMesh.frustumCulled = false;
+    this.dynamicGroup.add(this.postsMesh);
+
+    const refGeo = this._trackDisposable(new THREE.BoxGeometry(0.06, 0.13, 0.22));
+    this.reflectorL = new THREE.InstancedMesh(refGeo, this.reflectorAmberMat, postPairs);
+    this.reflectorL.name = 'ReflectorsLeft';
+    this.reflectorL.frustumCulled = false;
+    this.dynamicGroup.add(this.reflectorL);
+
+    this.reflectorR = new THREE.InstancedMesh(refGeo, this.reflectorWhiteMat, postPairs);
+    this.reflectorR.name = 'ReflectorsRight';
+    this.reflectorR.frustumCulled = false;
+    this.dynamicGroup.add(this.reflectorR);
+
+    this._postSlots = new Array(postPairs).fill(null);
+
+    // 5. Curved alpine street lamps + warm road light pools
+    this.lampCount = Math.max(8, quality.lampCount || 24);
+    this.lampSpacing = this.totalSpan / this.lampCount;
+
+    const poleGeo = this._trackDisposable(new THREE.CylinderGeometry(0.065, 0.125, 6.4, 7));
+    poleGeo.translate(0, 3.2, 0);
+    const armGeo = this._trackDisposable(createLampArmGeometry());
+    const bulbGeo = this._trackDisposable(new THREE.BoxGeometry(0.68, 0.13, 0.34));
+    bulbGeo.translate(2.15, 7.62, 0);
+    const poolGeo = this._trackDisposable(new THREE.PlaneGeometry(11.5, 14.0));
+    poolGeo.rotateX(-Math.PI * 0.5);
+
+    this.lampPoles = new THREE.InstancedMesh(poleGeo, this.lampPoleMat, this.lampCount);
+    this.lampArms = new THREE.InstancedMesh(armGeo, this.lampPoleMat, this.lampCount);
+    this.lampBulbs = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, this.lampCount);
+    this.lampPools = new THREE.InstancedMesh(poolGeo, this.lampPoolMat, this.lampCount);
+    this.lampPoles.frustumCulled = false;
+    this.lampArms.frustumCulled = false;
+    this.lampBulbs.frustumCulled = false;
+    this.lampPools.frustumCulled = false;
+    this.lampPools.renderOrder = 2;
+
+    this.dynamicGroup.add(this.lampPoles, this.lampArms, this.lampBulbs, this.lampPools);
+    this._lampSlots = new Array(this.lampCount).fill(null);
+
+    // 6. Lush SpeedTree-style alpha-cutout leafy conifer pines (bark trunk + radiating pine bough cards!)
+    this.pineCount = Math.max(40, quality.pineCount || 190);
+    this.pineSpacing = this.totalSpan / this.pineCount;
+
+    const trunkGeo = this._trackDisposable(new THREE.CylinderGeometry(0.10, 0.34, 8.2, 7));
+    trunkGeo.translate(0, 4.1, 0);
+    const pineCanopyGeo = this._trackDisposable(buildAlphaPineCanopyGeo());
+    const dummyEmptyGeo = this._trackDisposable(new THREE.BufferGeometry());
+
+    this.pineTrunks = new THREE.InstancedMesh(trunkGeo, this.trunkMat, this.pineCount);
+    this.pineTier1 = new THREE.InstancedMesh(pineCanopyGeo, this.foliageMat, this.pineCount);
+    this.pineTier2 = new THREE.InstancedMesh(dummyEmptyGeo, this.foliageMat, 1);
+    this.pineTier3 = new THREE.InstancedMesh(dummyEmptyGeo, this.foliageMat, 1);
+
+    for (const m of [this.pineTrunks, this.pineTier1]) {
+      m.frustumCulled = false;
+      m.castShadow = Boolean(quality.shadows);
+      m.receiveShadow = false;
+      this.dynamicGroup.add(m);
+    }
+    this.pineTrunks.castShadow = false;
+    this.pineTier2.visible = false;
+    this.pineTier3.visible = false;
+
+    // Seed instanceColor buffers immediately
+    _tmpColor.setHex(0x285e38);
+    for (let i = 0; i < this.pineCount; i++) {
+      this.pineTier1.setColorAt(i, _tmpColor);
+    }
+    this._pineSlots = new Array(this.pineCount).fill(null);
+
+    // 6b. Branching Broadleaf Trees (Oak/Maple leaf cards + separate 5-petal Sakura blossom cards!)
+    const sTrunkMain = new THREE.CylinderGeometry(0.18, 0.42, 4.4, 7);
+    sTrunkMain.translate(0, 2.2, 0);
+    const sBranchSpecs = [
+      { rx: 0.2, rz: 0.68, x: -0.95, y: 4.1, z: 0.25, len: 2.8 },
+      { rx: -0.18, rz: -0.64, x: 0.92, y: 4.0, z: -0.22, len: 2.7 },
+      { rx: 0.62, rz: 0.14, x: 0.12, y: 4.25, z: 0.9, len: 2.5 },
+      { rx: -0.58, rz: -0.18, x: -0.2, y: 4.2, z: -0.85, len: 2.45 },
+    ];
+    const sBranches = sBranchSpecs.map((b) => {
+      const g = new THREE.CylinderGeometry(0.06, 0.16, b.len, 6);
+      g.rotateX(b.rx);
+      g.rotateZ(b.rz);
+      g.translate(b.x, b.y, b.z);
+      return g;
+    });
+    const sakuraTrunkGeo = this._trackDisposable(mergeGeometries([sTrunkMain, ...sBranches]));
+    const leafyCrownGeo = this._trackDisposable(buildLeafyCrownCardsGeo());
+
+    this.sakuraTrunks = new THREE.InstancedMesh(sakuraTrunkGeo, this.trunkMat, this.pineCount);
+    this.sakuraCrowns = new THREE.InstancedMesh(leafyCrownGeo, this.leafMat, this.pineCount);
+    this.blossomCrowns = new THREE.InstancedMesh(leafyCrownGeo, this.sakuraBlossomMat, this.pineCount);
+    for (const m of [this.sakuraTrunks, this.sakuraCrowns, this.blossomCrowns]) {
+      m.frustumCulled = false;
+      m.castShadow = Boolean(quality.shadows);
+      this.dynamicGroup.add(m);
+    }
+    this.sakuraTrunks.castShadow = false;
+
+    // 6c. Red Canyon Saguaro desert cacti (tall vertical trunk + 2 curved side arms)
+    const cTrunk = new THREE.CylinderGeometry(0.32, 0.38, 6.2, 8);
+    cTrunk.translate(0, 3.1, 0);
+    const cCap = new THREE.SphereGeometry(0.32, 8, 6);
+    cCap.translate(0, 6.2, 0);
+    const cArmLHoriz = new THREE.CylinderGeometry(0.2, 0.22, 1.35, 7);
+    cArmLHoriz.rotateZ(Math.PI / 2);
+    cArmLHoriz.translate(-0.75, 3.25, 0);
+    const cArmLVert = new THREE.CylinderGeometry(0.2, 0.22, 2.0, 7);
+    cArmLVert.translate(-1.35, 4.2, 0);
+    const cArmLCap = new THREE.SphereGeometry(0.2, 7, 5);
+    cArmLCap.translate(-1.35, 5.2, 0);
+    const cArmRHoriz = new THREE.CylinderGeometry(0.19, 0.21, 1.25, 7);
+    cArmRHoriz.rotateZ(Math.PI / 2);
+    cArmRHoriz.translate(0.7, 2.55, 0);
+    const cArmRVert = new THREE.CylinderGeometry(0.19, 0.21, 1.85, 7);
+    cArmRVert.translate(1.25, 3.45, 0);
+    const cArmRCap = new THREE.SphereGeometry(0.19, 7, 5);
+    cArmRCap.translate(1.25, 4.35, 0);
+    const cactusGeo = this._trackDisposable(
+      mergeGeometries([cTrunk, cCap, cArmLHoriz, cArmLVert, cArmLCap, cArmRHoriz, cArmRVert, cArmRCap])
+    );
+    const cactusMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.0,
+      })
+    );
+    this.cactiMesh = new THREE.InstancedMesh(cactusGeo, cactusMat, this.pineCount);
+    this.cactiMesh.frustumCulled = false;
+    this.cactiMesh.castShadow = Boolean(quality.shadows);
+    this.cactiMesh.visible = false;
+    this.dynamicGroup.add(this.cactiMesh);
+
+    _tmpColor.setHex(0xf4a8c0);
+    for (let i = 0; i < this.pineCount; i++) {
+      this.sakuraCrowns.setColorAt(i, _tmpColor);
+      this.cactiMesh.setColorAt(i, _tmpColor);
+    }
+
+    // 6d. Tall slender Cypress trees (alpha-cutout feathered leaf cards!)
+    const cyTrunk = new THREE.CylinderGeometry(0.10, 0.24, 8.2, 6);
+    cyTrunk.translate(0, 4.1, 0);
+    const cypressTrunkGeo = this._trackDisposable(cyTrunk);
+    const cypressCrownGeo = this._trackDisposable(buildCypressCardsGeo());
+    this.cypressTrunks = new THREE.InstancedMesh(cypressTrunkGeo, this.trunkMat, this.pineCount);
+    this.cypressCrowns = new THREE.InstancedMesh(cypressCrownGeo, this.cypressLeafMat, this.pineCount);
+    this.cypressTrunks.frustumCulled = false;
+    this.cypressCrowns.frustumCulled = false;
+    this.cypressCrowns.castShadow = Boolean(quality.shadows);
+    this.dynamicGroup.add(this.cypressTrunks, this.cypressCrowns);
+
+    // 6e. Glacial crystalline Ice Spires (Glacier Summit)
+    const spireMain = new THREE.ConeGeometry(1.55, 8.8, 5);
+    spireMain.translate(0, 4.2, 0);
+    const spireSide = new THREE.ConeGeometry(0.95, 5.4, 5);
+    spireSide.rotateZ(0.28);
+    spireSide.translate(1.15, 2.5, 0.4);
+    const spireGeo = this._trackDisposable(mergeGeometries([spireMain, spireSide]));
+    const spireMat = this._trackDisposable(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        roughness: 0.22,
+        metalness: 0.15,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.15,
+        flatShading: true,
+      })
+    );
+    this.iceSpires = new THREE.InstancedMesh(spireGeo, spireMat, this.pineCount);
+    this.iceSpires.frustumCulled = false;
+    this.dynamicGroup.add(this.iceSpires);
+
+    // 6f. Layered Desert Mesa Sandstone Buttes (Red Canyon)
+    const mesaBase = new THREE.CylinderGeometry(2.6, 3.8, 2.2, 7);
+    mesaBase.translate(0, 1.0, 0);
+    const mesaMid = new THREE.CylinderGeometry(1.85, 2.4, 2.4, 7);
+    mesaMid.translate(0.15, 3.2, -0.1);
+    const mesaTop = new THREE.CylinderGeometry(1.5, 1.75, 1.0, 7);
+    mesaTop.translate(0.1, 4.8, -0.05);
+    const mesaGeo = this._trackDisposable(mergeGeometries([mesaBase, mesaMid, mesaTop]));
+    const mesaMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true })
+    );
+    this.mesas = new THREE.InstancedMesh(mesaGeo, mesaMat, this.pineCount);
+    this.mesas.frustumCulled = false;
+    this.dynamicGroup.add(this.mesas);
+
+    _tmpColor.setHex(0xffffff);
+    for (let i = 0; i < this.pineCount; i++) {
+      this.blossomCrowns.setColorAt(i, _tmpColor);
+      this.cypressCrowns.setColorAt(i, _tmpColor);
+      this.iceSpires.setColorAt(i, _tmpColor);
+      this.mesas.setColorAt(i, _tmpColor);
+    }
+
+    // 7. Faceted alpine boulders
+    this.boulderCount = Math.max(12, quality.boulderCount || 48);
+    this.boulderSpacing = this.totalSpan / this.boulderCount;
+
+    const boulderGeo = this._trackDisposable(createBoulderGeometry());
+    this.bouldersMesh = new THREE.InstancedMesh(boulderGeo, this.boulderMat, this.boulderCount);
+    this.bouldersMesh.name = 'AlpineBoulders';
+    this.bouldersMesh.frustumCulled = false;
+    this.bouldersMesh.receiveShadow = true;
+    this.dynamicGroup.add(this.bouldersMesh);
+    _tmpColor.setHex(0x6e737b);
+    for (let i = 0; i < this.boulderCount; i++) {
+      this.bouldersMesh.setColorAt(i, _tmpColor);
+    }
+    this._boulderSlots = new Array(this.boulderCount).fill(null);
+
+    // 8. Volumetric-feel drifting billowing alpine cloud billboards
+    this.cloudCount = Math.max(6, quality.cloudCount || 16);
+    const cloudGeo = this._trackDisposable(new THREE.PlaneGeometry(175, 86));
+    this.cloudsMesh = new THREE.InstancedMesh(cloudGeo, this.cloudMat, this.cloudCount);
+    this.cloudsMesh.name = 'DriftingClouds';
+    this.cloudsMesh.frustumCulled = false;
+    this.cloudsMesh.renderOrder = -2;
+    this.dynamicGroup.add(this.cloudsMesh);
+
+    this._cloudSeeds = [];
+    for (let i = 0; i < this.cloudCount; i++) {
+      this._cloudSeeds.push({
+        ox: (hash1(i, 101) - 0.5) * 860,
+        oz: (hash1(i, 102) - 0.5) * 880,
+        oy: 92 + hash1(i, 103) * 82,
+        sx: 0.78 + hash1(i, 104) * 1.15,
+        sy: 0.78 + hash1(i, 105) * 0.65,
+        drift: 2.0 + hash1(i, 107) * 4.2,
+      });
+    }
+
+    // 9. Two recycled sleek steel truss overhead gantries spaced every 450m
+    this._buildGantries();
+  }
+
+  _buildGantries() {
+    const legGeo = this._trackDisposable(new THREE.BoxGeometry(0.46, 8.8, 0.46));
+    const footGeo = this._trackDisposable(new THREE.BoxGeometry(1.15, 1.4, 1.15));
+    const chordGeo = this._trackDisposable(new THREE.BoxGeometry(GUARDRAIL_X * 2 + 2.4, 0.24, 0.24));
+    const strutGeo = this._trackDisposable(new THREE.BoxGeometry(0.14, 1.32, 0.14));
+    const diagGeo = this._trackDisposable(new THREE.BoxGeometry(0.11, 1.72, 0.11));
+    const signGeo = this._trackDisposable(new THREE.PlaneGeometry(11.6, 2.55));
+    const backGeo = this._trackDisposable(new THREE.BoxGeometry(11.85, 2.75, 0.16));
+    const beaconGeo = this._trackDisposable(new THREE.SphereGeometry(0.18, 8, 6));
+
+    const spanX = GUARDRAIL_X + 1.1;
+
+    for (let i = 0; i < 2; i++) {
+      const group = new THREE.Group();
+      group.name = `HighwayGantry_${i}`;
+
+      const legL = new THREE.Mesh(legGeo, this.gantrySteelMat);
+      legL.position.set(-spanX, 4.1, 0);
+      const legR = new THREE.Mesh(legGeo, this.gantrySteelMat);
+      legR.position.set(spanX, 4.1, 0);
+
+      const footL = new THREE.Mesh(footGeo, this.gantryFootingMat);
+      footL.position.set(-spanX, -0.35, 0);
+      const footR = new THREE.Mesh(footGeo, this.gantryFootingMat);
+      footR.position.set(spanX, -0.35, 0);
+
+      // Horizontal truss chords (front/back, top/bottom)
+      const cFT = new THREE.Mesh(chordGeo, this.gantrySteelMat);
+      cFT.position.set(0, 8.35, 0.55);
+      const cFB = new THREE.Mesh(chordGeo, this.gantrySteelMat);
+      cFB.position.set(0, 7.1, 0.55);
+      const cBT = new THREE.Mesh(chordGeo, this.gantrySteelMat);
+      cBT.position.set(0, 8.35, -0.55);
+      const cBB = new THREE.Mesh(chordGeo, this.gantrySteelMat);
+      cBB.position.set(0, 7.1, -0.55);
+
+      group.add(legL, legR, footL, footR, cFT, cFB, cBT, cBB);
+
+      // Vertical & diagonal truss web members
+      const bayCount = 10;
+      const totalW = spanX * 2;
+      const bayW = totalW / bayCount;
+      for (let b = 0; b <= bayCount; b++) {
+        const bx = -spanX + b * bayW;
+        const vF = new THREE.Mesh(strutGeo, this.gantrySteelMat);
+        vF.position.set(bx, 7.72, 0.55);
+        const vB = new THREE.Mesh(strutGeo, this.gantrySteelMat);
+        vB.position.set(bx, 7.72, -0.55);
+        group.add(vF, vB);
+
+        if (b < bayCount) {
+          const dF = new THREE.Mesh(diagGeo, this.gantrySteelMat);
+          dF.position.set(bx + bayW * 0.5, 7.72, 0.55);
+          dF.rotation.z = b % 2 === 0 ? 0.66 : -0.66;
+          group.add(dF);
+        }
+      }
+
+      const signBack = new THREE.Mesh(backGeo, this.gantrySteelMat);
+      signBack.position.set(0, 7.72, 0.72);
+
+      const signMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.35,
+        metalness: 0.08,
+        emissive: 0x0a2e1a,
+        emissiveIntensity: 0.35,
+      });
+      const signFace = new THREE.Mesh(signGeo, signMat);
+      signFace.position.set(0, 7.72, 0.82);
+
+      // Clearance beacons along top
+      const bL = new THREE.Mesh(beaconGeo, this.gantryBeaconMat);
+      bL.position.set(-spanX + 0.5, 8.65, 0.55);
+      const bR = new THREE.Mesh(beaconGeo, this.gantryBeaconMat);
+      bR.position.set(spanX - 0.5, 8.65, 0.55);
+
+      group.add(signBack, signFace, bL, bR);
+
+      group.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.frustumCulled = false;
+        }
+      });
+
+      this.dynamicGroup.add(group);
+      this._gantries.push({
+        group,
+        signMat,
+        signTex: null,
+        slotIdx: null,
+      });
+    }
+  }
+
+  _updateGantrySign(gantry, distMeters) {
+    const roundedDist = Math.max(0, Math.round(distMeters / 100) * 100);
+    const fixed = this.forcedBiomeId && this.forcedBiomeId !== 'auto' ? getBiomeById(this.forcedBiomeId) : null;
+    const biome = fixed || getBiomeForDistance(roundedDist);
+    const kmStr = (roundedDist / 1000).toFixed(1);
+
+    const tex = createGantrySignTexture(`KM ${kmStr}`, biome.label);
+    if (gantry.signTex) gantry.signTex.dispose();
+    gantry.signTex = tex;
+    gantry.signMat.map = tex || null;
+    if (tex) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.max(4, this.maxAniso);
+      gantry.signMat.emissiveMap = tex;
+    }
+    gantry.signMat.needsUpdate = true;
+  }
+
+  _updateGantries(carZ) {
+    const baseSlot = Math.floor(-carZ / GANTRY_SPACING);
+    for (let i = 0; i < this._gantries.length; i++) {
+      const slot = baseSlot + 1 + i; // Always placed ahead of the car in -Z
+      const gantry = this._gantries[i];
+      if (gantry.slotIdx !== slot) {
+        gantry.slotIdx = slot;
+        const gz = -slot * GANTRY_SPACING;
+        const gx = roadCenterX(gz);
+        const gy = roadElevationY(gz);
+        const yaw = Math.atan(roadSlopeX(gz));
+        gantry.group.position.set(gx, gy, gz);
+        gantry.group.rotation.set(0, yaw, 0);
+        this._updateGantrySign(gantry, Math.max(0, slot * GANTRY_SPACING));
+      }
+    }
+  }
+
+  _rebuildStrips(snapZ) {
+    const rows = this.segCount;
+    const segLen = this.segLen;
+    const colsT = this.terrainCols;
+    const startZ = snapZ - this.aheadDist;
+
+    const roadPos = this.roadMesh.geometry.attributes.position;
+    const roadUV = this.roadMesh.geometry.attributes.uv;
+
+    const shLPos = this.shoulderL.geometry.attributes.position;
+    const shLUV = this.shoulderL.geometry.attributes.uv;
+    const shRPos = this.shoulderR.geometry.attributes.position;
+    const shRUV = this.shoulderR.geometry.attributes.uv;
+
+    const railLPos = this.railL.geometry.attributes.position;
+    const railLUV = this.railL.geometry.attributes.uv;
+    const railRPos = this.railR.geometry.attributes.position;
+    const railRUV = this.railR.geometry.attributes.uv;
+
+    const terLPos = this.terrainL.geometry.attributes.position;
+    const terLUV = this.terrainL.geometry.attributes.uv;
+    const terLCol = this.terrainL.geometry.attributes.color;
+
+    const terRPos = this.terrainR.geometry.attributes.position;
+    const terRUV = this.terrainR.geometry.attributes.uv;
+    const terRCol = this.terrainR.geometry.attributes.color;
+
+    const lakePos = this.lakeMesh.geometry.attributes.position;
+    const lakeUV = this.lakeMesh.geometry.attributes.uv;
+
+    // Snapped UV base offsets prevent float32 precision loss even past 1,000,000m
+    const roadBaseZ = safeUvBase(snapZ, ROAD_TILE_Z);
+    const shBaseZ = safeUvBase(snapZ, SHOULDER_TILE_Z);
+    const railBaseZ = safeUvBase(snapZ, RAIL_TILE_Z);
+    const terBaseZ = safeUvBase(snapZ, TERRAIN_TILE_Z);
+    const waterBaseZ = safeUvBase(snapZ, WATER_TILE_Z);
+
+    // Profile cross-sections relative to road center & surface height
+    const shLProfile = [
+      [-SHOULDER_SKIRT, -0.45],
+      [-SHOULDER_OUTER, 0.02],
+      [-(GUARDRAIL_X - 0.12), 0.02],
+      [-(HALF_ROAD - 0.05), 0.002],
+    ];
+    const shRProfile = [
+      [HALF_ROAD - 0.05, 0.002],
+      [GUARDRAIL_X - 0.12, 0.02],
+      [SHOULDER_OUTER, 0.02],
+      [SHOULDER_SKIRT, -0.45],
+    ];
+
+    // W-beam corrugated 3D steel guardrail profile (depth relief catches grazing sun & headlights)
+    const railLProfile = [
+      [-GUARDRAIL_X - 0.03, RAIL_BOT_Y],
+      [-GUARDRAIL_X + 0.05, 0.54],
+      [-GUARDRAIL_X - 0.01, 0.66],
+      [-GUARDRAIL_X + 0.05, RAIL_TOP_Y],
+    ];
+    const railRProfile = [
+      [GUARDRAIL_X - 0.05, RAIL_TOP_Y],
+      [GUARDRAIL_X + 0.01, 0.66],
+      [GUARDRAIL_X - 0.05, 0.54],
+      [GUARDRAIL_X + 0.03, RAIL_BOT_Y],
+    ];
+
+    const tStride = colsT + 1;
+    for (let i = 0; i <= rows; i++) {
+      const z = startZ + i * segLen;
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      // Right-pointing unit perpendicular tangent to curved highway centerline
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      const distMeters = Math.max(0, -z);
+      const biome = sampleBlendedBiome(distMeters, this.forcedBiomeId);
+
+      // Road strip (2 verts/row)
+      const rv = (z - roadBaseZ) / ROAD_TILE_Z;
+      const ri = i * 2;
+      roadPos.setXYZ(ri, cx - HALF_ROAD * px, cy, z - HALF_ROAD * pz);
+      roadUV.setXY(ri, 0, rv);
+      roadPos.setXYZ(ri + 1, cx + HALF_ROAD * px, cy, z + HALF_ROAD * pz);
+      roadUV.setXY(ri + 1, 1, rv);
+
+      // Shoulders (4 verts/row each)
+      const sv = (z - shBaseZ) / SHOULDER_TILE_Z;
+      for (let j = 0; j < 4; j++) {
+        const idx = i * 4 + j;
+        const [lx, ly] = shLProfile[j];
+        shLPos.setXYZ(idx, cx + lx * px, cy + ly, z + lx * pz);
+        shLUV.setXY(idx, j * 0.45, sv);
+
+        const [rx, ry] = shRProfile[j];
+        shRPos.setXYZ(idx, cx + rx * px, cy + ry, z + rx * pz);
+        shRUV.setXY(idx, j * 0.45, sv);
+      }
+
+      // Guardrail W-beam strips (4 verts/row each; v=0 bottom grime, v=1 top galvanized edge)
+      const gv = (z - railBaseZ) / RAIL_TILE_Z;
+      for (let j = 0; j < 4; j++) {
+        const idx = i * 4 + j;
+        const [lx, ly] = railLProfile[j];
+        railLPos.setXYZ(idx, cx + lx * px, cy + ly, z + lx * pz);
+        railLUV.setXY(idx, gv, j / 3);
+
+        const [rx, ry] = railRProfile[j];
+        railRPos.setXYZ(idx, cx + rx * px, cy + ry, z + rx * pz);
+        railRUV.setXY(idx, gv, 1 - j / 3);
+      }
+
+      // Right alpine lake strip (4 verts/row, follows curve strictly on right valley side)
+      const wv = (z - waterBaseZ) / WATER_TILE_Z;
+      for (let j = 0; j < 4; j++) {
+        const t = j / 3;
+        const lat = lerp(LAKE_INNER_LAT, LAKE_OUTER_LAT, t);
+        const idx = i * 4 + j;
+        lakePos.setXYZ(idx, cx + lat * px, cy + LAKE_OFFSET_Y, z + lat * pz);
+        lakeUV.setXY(idx, t * 3.0, wv);
+      }
+
+      // Terrains (left mountainside & right lake valley -> towering peaks)
+      const tv = (z - terBaseZ) / TERRAIN_TILE_Z;
+      for (let j = 0; j <= colsT; j++) {
+        const idx = i * tStride + j;
+
+        // LEFT: j=0 far peak -> j=colsT tucked cleanly beneath left shoulder
+        const latL = terrainLateralOffset(colsT - j, colsT, -1);
+        let yOffL = sampleTerrainOffsetY(latL, z);
+        if (j === colsT) yOffL = -0.22;
+        terLPos.setXYZ(idx, cx + latL * px, cy + yOffL, z + latL * pz);
+        terLUV.setXY(idx, latL / TERRAIN_TILE_Z, tv);
+        this._writeTerrainVertexColor(terLCol, idx, yOffL, latL, z, biome, j === colsT);
+
+        // RIGHT: j=0 tucked cleanly beneath right shoulder -> j=colsT far peak
+        const latR = terrainLateralOffset(j, colsT, 1);
+        let yOffR = sampleTerrainOffsetY(latR, z);
+        if (j === 0) yOffR = -0.22;
+        terRPos.setXYZ(idx, cx + latR * px, cy + yOffR, z + latR * pz);
+        terRUV.setXY(idx, latR / TERRAIN_TILE_Z, tv);
+        this._writeTerrainVertexColor(terRCol, idx, yOffR, latR, z, biome, j === 0);
+      }
+    }
+
+    for (const mesh of [
+      this.roadMesh,
+      this.shoulderL,
+      this.shoulderR,
+      this.railL,
+      this.railR,
+      this.terrainL,
+      this.terrainR,
+      this.lakeMesh,
+    ]) {
+      mesh.geometry.attributes.position.needsUpdate = true;
+      mesh.geometry.attributes.uv.needsUpdate = true;
+      mesh.geometry.computeVertexNormals();
+    }
+    this.terrainL.geometry.attributes.color.needsUpdate = true;
+    this.terrainR.geometry.attributes.color.needsUpdate = true;
+  }
+
+  _writeTerrainVertexColor(colAttr, idx, yOff, lat, z, biome, isRoadEdge) {
+    const n = (Math.sin(z * 0.037 + lat * 0.043) * 0.5 + 0.5) * 0.6 +
+              (Math.cos(z * 0.089 - lat * 0.071) * 0.5 + 0.5) * 0.4;
+
+    // Base grass -> meadow blend
+    const meadowMix = smoothstep(0.28, 0.78, n);
+    let r = lerp(biome.grass[0], biome.meadow[0], meadowMix);
+    let g = lerp(biome.grass[1], biome.meadow[1], meadowMix);
+    let b = lerp(biome.grass[2], biome.meadow[2], meadowMix);
+
+    // Subtle dark wet pebble/silt edge along right valley shoreline & underwater basin
+    if (lat > 0 && yOff < -1.1) {
+      const wet = smoothstep(-1.1, -2.8, yOff);
+      r = lerp(r, 0.24, wet * 0.75);
+      g = lerp(g, 0.25, wet * 0.75);
+      b = lerp(b, 0.24, wet * 0.68);
+    }
+
+    // Approximate 2D slope (lateral + longitudinal) for sharp exposed cliff rock faces!
+    const sampleStep = 3.0;
+    const dyLat = Math.abs(sampleTerrainOffsetY(lat + (lat < 0 ? -sampleStep : sampleStep), z) - yOff) / sampleStep;
+    const dyZ = Math.abs(sampleTerrainOffsetY(lat, z - sampleStep) - yOff) / sampleStep;
+    const slope = Math.hypot(dyLat, dyZ);
+    const slopeRock = smoothstep(0.32, 0.78, slope);
+    const altRock = smoothstep(12 + n * 6, 28 + n * 8, yOff);
+    const rockMix = clamp(Math.max(slopeRock * 0.96, altRock), 0, 1);
+
+    // Subtle stratified horizontal geological cliff bands (gorgeous in Canyon & Alps!)
+    const strata = 0.84 + 0.24 * Math.sin(yOff * 0.42 + n * 2.1);
+    r = lerp(r, biome.rock[0] * strata, rockMix);
+    g = lerp(g, biome.rock[1] * strata, rockMix);
+    b = lerp(b, biome.rock[2] * strata * 1.02, rockMix);
+
+    // Crisp snow peaks strictly on upper ledges (slides off near-vertical cliffs!)
+    const snowStart = 30 + biome.snowShift + n * 8;
+    const snowEnd = 52 + biome.snowShift + n * 9;
+    const snowMix = smoothstep(snowStart, snowEnd, yOff) * clamp(1.0 - slopeRock * 0.62, 0, 1);
+    r = lerp(r, biome.snow[0], snowMix);
+    g = lerp(g, biome.snow[1], snowMix);
+    b = lerp(b, biome.snow[2], snowMix);
+
+    // Subtle grounding shadow right along shoulder embankment
+    if (isRoadEdge) {
+      r *= 0.74;
+      g *= 0.74;
+      b *= 0.74;
+    }
+
+    colAttr.setXYZ(idx, clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1));
+  }
+
+  _updateInstancedPosts(carZ) {
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.postSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.postSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.postPairs) + this.postPairs) % this.postPairs;
+      if (this._postSlots[idx] === slot) continue;
+      this._postSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.postSpacing;
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const yaw = Math.atan(slopeX);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      // Left post & amber cat-eye reflector
+      const lx = -(GUARDRAIL_X + 0.14);
+      _dummy.position.set(cx + lx * px, cy + 0.34, z + lx * pz);
+      _dummy.rotation.order = 'XYZ';
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      this.postsMesh.setMatrixAt(idx * 2, _dummy.matrix);
+
+      const rlx = -(GUARDRAIL_X - 0.06);
+      _dummy.position.set(cx + rlx * px, cy + 0.61, z + rlx * pz);
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.updateMatrix();
+      this.reflectorL.setMatrixAt(idx, _dummy.matrix);
+
+      // Right post & white cat-eye reflector
+      const rx = GUARDRAIL_X + 0.14;
+      _dummy.position.set(cx + rx * px, cy + 0.34, z + rx * pz);
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.updateMatrix();
+      this.postsMesh.setMatrixAt(idx * 2 + 1, _dummy.matrix);
+
+      const rrx = GUARDRAIL_X - 0.06;
+      _dummy.position.set(cx + rrx * px, cy + 0.61, z + rrx * pz);
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.updateMatrix();
+      this.reflectorR.setMatrixAt(idx, _dummy.matrix);
+    }
+
+    if (dirty) {
+      this.postsMesh.instanceMatrix.needsUpdate = true;
+      this.reflectorL.instanceMatrix.needsUpdate = true;
+      this.reflectorR.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateInstancedLamps(carZ) {
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.lampSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.lampSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.lampCount) + this.lampCount) % this.lampCount;
+      if (this._lampSlots[idx] === slot) continue;
+      this._lampSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.lampSpacing;
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const roadYaw = Math.atan(slopeX);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      // Alternate left / right highway shoulders smoothly
+      const side = (slot & 1) === 0 ? -1 : 1;
+      const lat = side * (GUARDRAIL_X + 0.56);
+      const baseYaw = side < 0 ? roadYaw : roadYaw + Math.PI;
+
+      _dummy.position.set(cx + lat * px, cy - 0.06, z + lat * pz);
+      _dummy.rotation.order = 'XYZ';
+      _dummy.rotation.set(0, baseYaw, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      this.lampPoles.setMatrixAt(idx, _dummy.matrix);
+      this.lampArms.setMatrixAt(idx, _dummy.matrix);
+      this.lampBulbs.setMatrixAt(idx, _dummy.matrix);
+
+      // Warm light pool hovering cleanly just above road lane directly under lamp head
+      const poolLat = side * (GUARDRAIL_X - 2.4);
+      const roadPitch = -Math.atan(roadSlopeY(z));
+      _dummy.position.set(cx + poolLat * px, cy + 0.045, z + poolLat * pz);
+      _dummy.rotation.order = 'YXZ';
+      _dummy.rotation.set(roadPitch, roadYaw, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      this.lampPools.setMatrixAt(idx, _dummy.matrix);
+    }
+
+    if (dirty) {
+      this.lampPoles.instanceMatrix.needsUpdate = true;
+      this.lampArms.instanceMatrix.needsUpdate = true;
+      this.lampBulbs.instanceMatrix.needsUpdate = true;
+      this.lampPools.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateInstancedPines(carZ) {
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.pineSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.pineSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.pineCount) + this.pineCount) % this.pineCount;
+      if (this._pineSlots[idx] === slot) continue;
+      this._pineSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.pineSpacing + (hash1(slot, 21) - 0.5) * this.pineSpacing * 0.72;
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      const zone = hash1(slot, 22);
+      let lat;
+      if (zone < 0.60) {
+        // Left mountainside alpine forest (stay clear of highway & high bare snow peaks)
+        lat = -(15.0 + Math.pow(hash1(slot, 23), 1.15) * 90);
+      } else if (zone < 0.74) {
+        // Right grassy bank overlooking the glistening lake (clear of guardrail)
+        lat = 13.8 + hash1(slot, 23) * 3.8;
+      } else {
+        // Far side of the alpine lake rising into forested slopes
+        lat = 91.0 + Math.pow(hash1(slot, 23), 1.2) * 74;
+      }
+
+      const yOff = sampleTerrainOffsetY(lat, z);
+      // Skip underwater or extreme rocky snow peak positions cleanly by parking degenerate scale
+      if (yOff < -1.55 || yOff > 44) {
+        _mat4.makeScale(0, 0, 0);
+        this.pineTrunks.setMatrixAt(idx, _mat4);
+        this.pineTier1.setMatrixAt(idx, _mat4);
+        if (this.sakuraTrunks) {
+          this.sakuraTrunks.setMatrixAt(idx, _mat4);
+          this.sakuraCrowns.setMatrixAt(idx, _mat4);
+          this.blossomCrowns.setMatrixAt(idx, _mat4);
+        }
+        if (this.cactiMesh) this.cactiMesh.setMatrixAt(idx, _mat4);
+        if (this.cypressTrunks) {
+          this.cypressTrunks.setMatrixAt(idx, _mat4);
+          this.cypressCrowns.setMatrixAt(idx, _mat4);
+        }
+        if (this.iceSpires) this.iceSpires.setMatrixAt(idx, _mat4);
+        if (this.mesas) this.mesas.setMatrixAt(idx, _mat4);
+        continue;
+      }
+
+      const scale = 0.76 + hash1(slot, 24) * 0.88;
+      const sy = scale * (0.9 + hash1(slot, 25) * 0.34);
+      const yaw = hash1(slot, 26) * Math.PI * 2;
+      const tiltX = (hash1(slot, 27) - 0.5) * 0.06;
+      const tiltZ = (hash1(slot, 28) - 0.5) * 0.06;
+
+      _dummy.rotation.order = 'XYZ';
+      const sinkY = Math.abs(lat) > 85 ? 1.85 : 0.72;
+      _dummy.position.set(cx + lat * px, cy + yOff - sinkY, z + lat * pz);
+      _dummy.rotation.set(tiltX, yaw, tiltZ);
+      _dummy.scale.set(scale, sy, scale);
+      _dummy.updateMatrix();
+
+      // Decide species per slot so EVERY map shows a rich mixed 3D ecosystem!
+      const localId =
+        this.forcedBiomeId && this.forcedBiomeId !== 'auto'
+          ? this.forcedBiomeId
+          : getBiomeForDistance(Math.max(0, -z)).id;
+      const spRoll = hash1(slot, 37);
+      let species = 'pine';
+      if (localId === 'sakura') {
+        species = spRoll < 0.68 ? 'broadleaf' : spRoll < 0.88 ? 'pine' : 'cypress';
+      } else if (localId === 'canyon') {
+        species = spRoll < 0.62 ? 'cactus' : 'mesa';
+      } else if (localId === 'glacier') {
+        species = spRoll < 0.56 ? 'pine' : 'spire';
+      } else if (localId === 'autumn') {
+        species = spRoll < 0.52 ? 'broadleaf' : spRoll < 0.82 ? 'pine' : 'cypress';
+      } else if (localId === 'emerald') {
+        species = spRoll < 0.42 ? 'cypress' : spRoll < 0.75 ? 'broadleaf' : 'pine';
+      } else {
+        // alpine: pine + lush broadleaf oak/birch + tall cypress
+        species = spRoll < 0.55 ? 'pine' : spRoll < 0.84 ? 'broadleaf' : 'cypress';
+      }
+
+      _mat4.makeScale(0, 0, 0);
+      const pm = species === 'pine' ? _dummy.matrix : _mat4;
+      const bm = species === 'broadleaf' ? _dummy.matrix : _mat4;
+      const cm = species === 'cactus' ? _dummy.matrix : _mat4;
+      const cym = species === 'cypress' ? _dummy.matrix : _mat4;
+      const sm = species === 'spire' ? _dummy.matrix : _mat4;
+      const mm = species === 'mesa' ? _dummy.matrix : _mat4;
+
+      this.pineTrunks.setMatrixAt(idx, pm);
+      this.pineTier1.setMatrixAt(idx, pm);
+      const isSakuraTree = species === 'broadleaf' && localId === 'sakura';
+      const isLeafTree = species === 'broadleaf' && localId !== 'sakura';
+      if (this.sakuraTrunks) {
+        this.sakuraTrunks.setMatrixAt(idx, bm);
+        this.sakuraCrowns.setMatrixAt(idx, isLeafTree ? bm : _mat4);
+        this.blossomCrowns.setMatrixAt(idx, isSakuraTree ? bm : _mat4);
+      }
+      if (this.cactiMesh) this.cactiMesh.setMatrixAt(idx, cm);
+      if (this.cypressTrunks) {
+        this.cypressTrunks.setMatrixAt(idx, cym);
+        this.cypressCrowns.setMatrixAt(idx, cym);
+      }
+      if (this.iceSpires) this.iceSpires.setMatrixAt(idx, sm);
+      if (this.mesas) this.mesas.setMatrixAt(idx, mm);
+
+      // Per-tree biome tint (seamless cross-fade as world transitions biomes!)
+      const biome = sampleBlendedBiome(Math.max(0, -z), this.forcedBiomeId);
+      const tintMix = hash1(slot, 29);
+      _color.setHex(biome.foliage).lerp(_colorAlt.setHex(biome.foliageAlt), tintMix);
+      const frost = smoothstep(24 + biome.snowShift * 0.6, 42 + biome.snowShift * 0.6, yOff);
+      if (frost > 0.01) {
+        _color.lerp(_tmpColor.setRGB(0.84, 0.90, 0.96), frost * 0.58);
+      }
+      const jitter = 0.9 + hash1(slot, 30) * 0.22;
+      _color.multiplyScalar(jitter);
+      this.pineTier1.setColorAt(idx, _color);
+
+      if (this.sakuraCrowns) {
+        if (localId === 'autumn') {
+          _tmpColor.setHex(0xc93b1a).lerp(_colorAlt.setHex(0xf2a91b), tintMix);
+        } else if (localId === 'emerald') {
+          _tmpColor.setHex(0x28784d).lerp(_colorAlt.setHex(0x4eb074), tintMix);
+        } else {
+          _tmpColor.setHex(0x3a8238).lerp(_colorAlt.setHex(0x74b346), tintMix);
+        }
+        this.sakuraCrowns.setColorAt(idx, _tmpColor);
+      }
+      if (this.blossomCrowns) {
+        _tmpColor.setHex(0xffd0e0).lerp(_colorAlt.setHex(0xffffff), tintMix * 0.7);
+        this.blossomCrowns.setColorAt(idx, _tmpColor);
+      }
+      if (this.cypressCrowns) {
+        if (localId === 'autumn') {
+          _tmpColor.setHex(0xa85519).lerp(_colorAlt.setHex(0xd98c24), tintMix);
+        } else if (localId === 'sakura') {
+          _tmpColor.setHex(0x2b5d3b).lerp(_colorAlt.setHex(0x3b784d), tintMix);
+        } else {
+          _tmpColor.setHex(0x173e28).lerp(_colorAlt.setHex(0x27593b), tintMix);
+        }
+        this.cypressCrowns.setColorAt(idx, _tmpColor);
+      }
+      if (this.cactiMesh) {
+        _tmpColor.setHex(0x3f6e34).lerp(_colorAlt.setHex(0x5c803b), tintMix);
+        this.cactiMesh.setColorAt(idx, _tmpColor);
+      }
+      if (this.iceSpires) {
+        _tmpColor.setHex(0x8ed4f5).lerp(_colorAlt.setHex(0xeaf8ff), tintMix);
+        this.iceSpires.setColorAt(idx, _tmpColor);
+      }
+      if (this.mesas) {
+        _tmpColor.setHex(0x9c4529).lerp(_colorAlt.setHex(0xc97442), tintMix);
+        this.mesas.setColorAt(idx, _tmpColor);
+      }
+    }
+
+    // Keep all species meshes visible; per-instance zero-scale hides unused ones seamlessly!
+    this.pineTrunks.visible = true;
+    this.pineTier1.visible = true;
+    this.pineTier2.visible = false;
+    this.pineTier3.visible = false;
+    if (this.sakuraTrunks) {
+      this.sakuraTrunks.visible = true;
+      this.sakuraCrowns.visible = true;
+      this.blossomCrowns.visible = true;
+    }
+    if (this.cactiMesh) this.cactiMesh.visible = true;
+    if (this.cypressTrunks) {
+      this.cypressTrunks.visible = true;
+      this.cypressCrowns.visible = true;
+    }
+    if (this.iceSpires) this.iceSpires.visible = true;
+    if (this.mesas) this.mesas.visible = true;
+
+    if (dirty) {
+      this.pineTrunks.instanceMatrix.needsUpdate = true;
+      this.pineTier1.instanceMatrix.needsUpdate = true;
+      if (this.pineTier1.instanceColor) this.pineTier1.instanceColor.needsUpdate = true;
+      if (this.sakuraTrunks) {
+        this.sakuraTrunks.instanceMatrix.needsUpdate = true;
+        this.sakuraCrowns.instanceMatrix.needsUpdate = true;
+        this.blossomCrowns.instanceMatrix.needsUpdate = true;
+        if (this.sakuraCrowns.instanceColor) this.sakuraCrowns.instanceColor.needsUpdate = true;
+        if (this.blossomCrowns.instanceColor) this.blossomCrowns.instanceColor.needsUpdate = true;
+      }
+      if (this.cactiMesh) {
+        this.cactiMesh.instanceMatrix.needsUpdate = true;
+        if (this.cactiMesh.instanceColor) this.cactiMesh.instanceColor.needsUpdate = true;
+      }
+      if (this.cypressTrunks) {
+        this.cypressTrunks.instanceMatrix.needsUpdate = true;
+        this.cypressCrowns.instanceMatrix.needsUpdate = true;
+        if (this.cypressCrowns.instanceColor) this.cypressCrowns.instanceColor.needsUpdate = true;
+      }
+      if (this.iceSpires) {
+        this.iceSpires.instanceMatrix.needsUpdate = true;
+        if (this.iceSpires.instanceColor) this.iceSpires.instanceColor.needsUpdate = true;
+      }
+      if (this.mesas) {
+        this.mesas.instanceMatrix.needsUpdate = true;
+        if (this.mesas.instanceColor) this.mesas.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  _updateInstancedBoulders(carZ) {
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.boulderSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.boulderSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.boulderCount) + this.boulderCount) % this.boulderCount;
+      if (this._boulderSlots[idx] === slot) continue;
+      this._boulderSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.boulderSpacing + (hash1(slot, 41) - 0.5) * this.boulderSpacing * 0.8;
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      const zone = hash1(slot, 42);
+      let lat;
+      if (zone < 0.52) {
+        lat = -(11.2 + Math.pow(hash1(slot, 43), 1.3) * 34);
+      } else if (zone < 0.78) {
+        lat = 11.4 + hash1(slot, 43) * 8.6; // Right shoreline bank
+      } else {
+        lat = 82.0 + hash1(slot, 43) * 26; // Far lake cliff shore
+      }
+
+      const yOff = sampleTerrainOffsetY(lat, z);
+      const base = 0.65 + hash1(slot, 44) * 1.95;
+      _dummy.rotation.order = 'XYZ';
+      _dummy.position.set(cx + lat * px, cy + yOff - base * 0.28, z + lat * pz);
+      _dummy.rotation.set(
+        hash1(slot, 45) * 0.6,
+        hash1(slot, 46) * Math.PI * 2,
+        hash1(slot, 47) * 0.6
+      );
+      _dummy.scale.set(
+        base * (0.85 + hash1(slot, 48) * 0.65),
+        base * (0.58 + hash1(slot, 49) * 0.52),
+        base * (0.85 + hash1(slot, 50) * 0.65)
+      );
+      _dummy.updateMatrix();
+      this.bouldersMesh.setMatrixAt(idx, _dummy.matrix);
+
+      const biome = sampleBlendedBiome(Math.max(0, -z), this.forcedBiomeId);
+      const shade = 0.82 + hash1(slot, 51) * 0.36;
+      _color.setRGB(biome.rock[0] * shade, biome.rock[1] * shade, biome.rock[2] * shade);
+      this.bouldersMesh.setColorAt(idx, _color);
+    }
+
+    if (dirty) {
+      this.bouldersMesh.instanceMatrix.needsUpdate = true;
+      if (this.bouldersMesh.instanceColor) this.bouldersMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  _updateClouds(carX, carY, carZ) {
+    const spanX = 860;
+    const spanZ = 880;
+    const wrap = (v, period) => ((((v % period) + period) % period) - period * 0.5);
+
+    _dummy.rotation.order = 'YXZ';
+    for (let i = 0; i < this.cloudCount; i++) {
+      const c = this._cloudSeeds[i];
+      let wx = carX + wrap(c.ox + this.elapsed * c.drift - carX, spanX);
+      let wz = carZ + wrap(c.oz + this.elapsed * c.drift * 0.35 - carZ, spanZ);
+      // Keep clouds beyond a comfortable radial halo so sprites never slice right over the camera
+      const dx = wx - carX;
+      const dz = wz - carZ;
+      const distSq = dx * dx + dz * dz;
+      const minR = 190;
+      if (distSq < minR * minR) {
+        const d = Math.max(1, Math.sqrt(distSq));
+        wx = carX + (dx / d) * minR;
+        wz = carZ + (dz / d) * minR;
+      }
+      _dummy.position.set(wx, carY + c.oy, wz);
+      _dummy.rotation.set(0, Math.atan2(carX - wx, carZ - wz), 0);
+      _dummy.scale.set(c.sx, c.sy, 1);
+      _dummy.updateMatrix();
+      this.cloudsMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.cloudsMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  _syncLightingGlow() {
+    const id = this.timePreset?.id || 'day';
+    const isDark = id === 'night';
+    const isTwilight = id === 'dawn' || id === 'golden';
+    const refMult = isDark ? 1.85 : isTwilight ? 1.35 : 0.65;
+
+    this.reflectorAmberMat.emissiveIntensity = 1.15 * refMult;
+    this.reflectorWhiteMat.emissiveIntensity = 1.0 * refMult;
+
+    if (this.lampsOn) {
+      this.lampBulbMat.emissiveIntensity = isDark ? 3.2 : isTwilight ? 2.1 : 1.15;
+      this.lampPools.visible = true;
+      this.lampPoolMat.opacity = isDark ? 0.38 : isTwilight ? 0.22 : 0.08;
+    } else {
+      this.lampBulbMat.emissiveIntensity = 0.06;
+      this.lampPools.visible = false;
+      this.lampPoolMat.opacity = 0.0;
+    }
+
+    this.gantryBeaconMat.emissiveIntensity = isDark ? 2.4 : isTwilight ? 1.4 : 0.2;
+    for (const g of this._gantries) {
+      g.signMat.emissiveIntensity = isDark ? 0.62 : isTwilight ? 0.38 : 0.14;
+    }
+  }
+
+  applyTimePreset(preset) {
+    if (!preset) return;
+    this.timePreset = preset;
+
+    this.skyUniforms.uZenith.value.setHex(preset.zenith);
+    this.skyUniforms.uMid.value.setHex(preset.mid);
+    this.skyUniforms.uHorizon.value.setHex(preset.horizon);
+    this.skyUniforms.uSunColor.value.setHex(preset.sunColor);
+    this.skyUniforms.uSunGlow.value.setHex(preset.sunGlow);
+    if (Array.isArray(preset.sunDir) && preset.sunDir.length === 3) {
+      this.skyUniforms.uSunDir.value.set(preset.sunDir[0], preset.sunDir[1], preset.sunDir[2]).normalize();
+    }
+    this.skyUniforms.uStarStrength.value = preset.starStrength ?? 0.0;
+    this.skyUniforms.uCloudColor.value.setHex(preset.cloudColor ?? 0xffffff);
+    this.skyUniforms.uCloudOpacity.value = preset.cloudOpacity ?? 0.55;
+    this.skyUniforms.uIsNight.value = preset.id === 'night' ? 1.0 : 0.0;
+
+    this.cloudMat.color.setHex(preset.cloudColor ?? 0xffffff);
+    this.cloudMat.opacity = preset.cloudOpacity ?? 0.55;
+    this.lakeMat.color.setHex(preset.lakeColor ?? 0x195c8c);
+
+    if (typeof preset.lampsOn === 'boolean') {
+      this.lampsOn = preset.lampsOn;
+    }
+    this._syncLightingGlow();
+  }
+
+  setLampsOn(on) {
+    this.lampsOn = Boolean(on);
+    this._syncLightingGlow();
+  }
+
+  rebuildForQuality(quality) {
+    if (!quality) return;
+    this._buildDynamicWorld(quality);
+    this._syncLightingGlow();
+    this.update(this._lastCarZ || 0, this._lastDist || 0, 0);
+  }
+
+  setMap(biomeId = 'auto') {
+    this.forcedBiomeId = biomeId || 'auto';
+    this._lastSnapZ = null;
+    this._lastBiomeKey = '';
+    if (this._pineSlots) this._pineSlots.fill(null);
+    if (this._gantries) {
+      for (const g of this._gantries) g.slotIdx = null;
+    }
+    const fixed = this.forcedBiomeId !== 'auto' ? getBiomeById(this.forcedBiomeId) : null;
+    if (fixed?.lakeColor && this.timePreset?.id !== 'night') {
+      this.lakeMat.color.setHex(fixed.lakeColor);
+    } else if (this.timePreset?.lakeColor) {
+      this.lakeMat.color.setHex(this.timePreset.lakeColor);
+    }
+    this.update(this._lastCarZ || 0, this._lastDist || 0, 0);
+  }
+
+  getCurrentBiomeLabel(distanceMeters) {
+    if (this.forcedBiomeId && this.forcedBiomeId !== 'auto') {
+      const fixed = getBiomeById(this.forcedBiomeId);
+      if (fixed) return fixed.label;
+    }
+    return getBiomeForDistance(Math.max(0, distanceMeters || 0)).label;
+  }
+
+  update(carZ = 0, distanceMeters = 0, dt = 0.016) {
+    const safeZ = Number.isFinite(carZ) ? carZ : 0;
+    const safeDist = Number.isFinite(distanceMeters) ? Math.max(0, distanceMeters) : 0;
+    const safeDt = Number.isFinite(dt) ? Math.min(0.1, Math.max(0, dt)) : 0;
+
+    this._lastCarZ = safeZ;
+    this._lastDist = safeDist;
+    this.elapsed += safeDt;
+
+    const carX = roadCenterX(safeZ);
+    const carY = roadElevationY(safeZ);
+
+    // Sky dome & distant alpine mountain ring track player cleanly at any distance
+    this.skyUniforms.uTime.value = this.elapsed;
+    this.skyDome.position.set(carX, carY, safeZ);
+    this.horizonRing.position.set(carX, carY - 18, safeZ);
+
+    // Refresh distant horizon palette when biome segment changes
+    const biomeBucket = Math.floor(safeDist / 120);
+    const biomeKey = String(biomeBucket);
+    if (biomeKey !== this._lastBiomeKey) {
+      this._lastBiomeKey = biomeKey;
+      this._updateHorizonColors(safeDist);
+    }
+
+    // Gentle animated water ripples
+    if (this.waterBumpTex) {
+      this.waterBumpTex.offset.x = (this.waterBumpTex.offset.x + safeDt * 0.022) % 1;
+      this.waterBumpTex.offset.y = (this.waterBumpTex.offset.y + safeDt * 0.048) % 1;
+    }
+
+    // Shift terrain/road/rail/lake ribbons only when crossing a segment boundary
+    const snapZ = Math.floor(safeZ / this.segLen) * this.segLen;
+    if (this._lastSnapZ !== snapZ) {
+      this._lastSnapZ = snapZ;
+      this._rebuildStrips(snapZ);
+    }
+
+    // Rolling deterministic InstancedMesh recyclers (O(newly entered slots))
+    this._updateInstancedPosts(safeZ);
+    this._updateInstancedLamps(safeZ);
+    this._updateInstancedPines(safeZ);
+    this._updateInstancedBoulders(safeZ);
+    this._updateGantries(safeZ);
+    this._updateClouds(carX, carY, safeZ);
+  }
+
+  dispose() {
+    this._clearDynamicWorld();
+    const seenTex = new Set();
+    disposeObjectTextures(this._rawAsphalt, seenTex);
+    disposeObjectTextures(this._rawGuardrail, seenTex);
+    disposeObjectTextures(this._rawTerrainDetail, seenTex);
+    disposeObjectTextures(this._rawWaterBump, seenTex);
+    disposeObjectTextures(this._cloudTex, seenTex);
+    disposeObjectTextures(this._lampPoolTex, seenTex);
+
+    const mats = [
+      this.roadMat,
+      this.shoulderMat,
+      this.railMat,
+      this.postMat,
+      this.reflectorAmberMat,
+      this.reflectorWhiteMat,
+      this.lampPoleMat,
+      this.lampBulbMat,
+      this.lampPoolMat,
+      this.terrainMat,
+      this.lakeMat,
+      this.trunkMat,
+      this.foliageMat,
+      this.boulderMat,
+      this.cloudMat,
+      this.gantrySteelMat,
+      this.gantryFootingMat,
+      this.gantryBeaconMat,
+    ];
+    for (const m of mats) {
+      if (m) m.dispose();
+    }
+
+    if (this.skyDome) {
+      this.skyDome.geometry.dispose();
+      this.skyDome.material.dispose();
+    }
+    if (this.horizonRing) {
+      this.horizonRing.geometry.dispose();
+      this.horizonRing.material.dispose();
+    }
+    if (this.root.parent) {
+      this.root.parent.remove(this.root);
+    }
+  }
+}
