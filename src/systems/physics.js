@@ -28,7 +28,7 @@ export class CarPhysics {
     this.x = roadCenterX(0) + 1.8;
     this.y = roadElevationY(0);
     this.heading = Math.atan(roadSlopeX(0));
-    this.roadPitch = Math.atan(roadSlopeY(0));
+    this.roadPitch = -Math.atan(roadSlopeY(0));
     this.vx = 0;
     this.vz = 0;
     this.speed = 0;
@@ -71,7 +71,7 @@ export class CarPhysics {
           this.vx = -side * Math.abs(this.vx) * 0.35;
         }
         this.y = roadElevationY(this.z);
-        this.roadPitch = Math.atan(roadSlopeY(this.z));
+        this.roadPitch = -Math.atan(roadSlopeY(this.z));
         this.heading += this.crashSpin * dt;
 
         const skidDecay = Math.exp(-3.4 * dt);
@@ -256,7 +256,7 @@ export class CarPhysics {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
     this.y = roadElevationY(this.z);
-    this.roadPitch = Math.atan(roadSlopeY(this.z));
+    this.roadPitch = -Math.atan(roadSlopeY(this.z));
 
     this.speed = vFwd;
     this.lateralSpeed = vLat;

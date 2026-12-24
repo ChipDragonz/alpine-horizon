@@ -7,15 +7,15 @@ const MOTE_BOX_Z = 88;
 const MOTE_MIN_Y = 0.55;
 const MOTE_MAX_Y = 12.5;
 
-const PETAL_BOX_X = 48;
-const PETAL_BOX_Z = 76;
-const PETAL_MIN_Y = 0.35;
-const PETAL_MAX_Y = 14.0;
+const PETAL_BOX_X = 24;
+const PETAL_BOX_Z = 68;
+const PETAL_MIN_Y = 0.25;
+const PETAL_MAX_Y = 9.5;
 
 const PETAL_THEMES = {
-  sakura: { colorA: 0xffa6c9, colorB: 0xffe3ef },
-  autumn: { colorA: 0xe84824, colorB: 0xf7b932 },
-  canopy_avenue: { colorA: 0x72b83e, colorB: 0xdec848 },
+  sakura: { colorA: 0xffa6c9, colorB: 0xffe8f2 },
+  autumn: { colorA: 0xe63c1e, colorB: 0xf7be2e },
+  canopy_avenue: { colorA: 0x62c43a, colorB: 0xebd846 },
 };
 
 const MAX_SKIDS = 340;
@@ -479,7 +479,7 @@ export class ParticleSystem {
     const nitroCount = Math.max(10, Math.floor(smokeCount * 0.65));
     const sparkCount = Math.max(8, Math.floor(quality?.sparkCount ?? 28));
     const moteCount = Math.max(16, Math.floor(quality?.moteCount ?? 80));
-    const petalCount = Math.max(24, Math.floor(moteCount * 0.85));
+    const petalCount = Math.max(64, Math.floor(moteCount * 1.6));
     this.pixelRatio = Math.min(quality?.pixelRatio ?? 1, window.devicePixelRatio || 1);
 
     this.smokePool = this._buildPointPool(smokeCount, this.smokeTexture, false);
@@ -967,9 +967,17 @@ export class ParticleSystem {
           const flutterZ = Math.cos(this.time * 1.7 + ph * 1.3) * 0.65;
           const flutterY = Math.sin(this.time * 2.6 + ph * 0.7) * 0.28;
 
-          let x = pp.positions[i3] + (pp.vx[i] + flutterX) * safeDt;
+          // Vehicle slipstream wake: sweep nearby petals outward & backward at speed
+          const relX = pp.positions[i3] - refX;
+          const relZ = pp.positions[i3 + 2] - refZ;
+          const wakeRatio = Math.min(1, Math.max(0, (speed - 8) / 42));
+          const inWake = wakeRatio > 0 && Math.abs(relX) < 6.5 && Math.abs(relZ) < 12.0;
+          const swirlX = inWake ? Math.sign(relX || Math.sin(ph)) * wakeRatio * 5.2 : 0;
+          const swirlZ = inWake ? wakeRatio * (8.0 + Math.sin(this.time * 6 + ph) * 3.0) : 0;
+
+          let x = pp.positions[i3] + (pp.vx[i] + flutterX + swirlX) * safeDt;
           let y = pp.positions[i3 + 1] + (pp.vy[i] + flutterY) * safeDt;
-          let z = pp.positions[i3 + 2] + (pp.vz[i] + flutterZ) * safeDt;
+          let z = pp.positions[i3 + 2] + (pp.vz[i] + flutterZ + swirlZ) * safeDt;
 
           const dxP = x - refX;
           if (dxP > pHalfX || dxP < -pHalfX) {

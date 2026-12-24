@@ -474,15 +474,18 @@ function animate(now) {
   const activeZone = zoneLabel === 'TUNNEL' ? 'tunnel' : getZoneStateAt(physics.z).primary.zone;
   const activeBiomeId = world.forcedBiomeId === 'auto' ? getBiomeForDistance(physics.distance).id : world.forcedBiomeId;
 
-  // #8 Cloud Summit & Tunnel Atmosphere: thicker misty fog on high climbs, cozy denser fog in tunnels
+  // #8 Cloud Summit & Tunnel Atmosphere: crystal-clear crisp air above sea-of-clouds; cozy denser fog in tunnels
   if (scene.fog) {
     let targetFogDensity = preset.fogDensity;
-    if (physics.y > 5.0) {
-      const summitFactor = Math.min(1, (physics.y - 5.0) / 7.0);
-      targetFogDensity *= 1 + summitFactor * 0.45;
+    if (activeZone === 'cloud_summit' || physics.y > 54.0) {
+      targetFogDensity *= 0.80;
+    } else if (physics.y > 38.0) {
+      // Brief soft mist crossing through the cloud inversion layer
+      const band = 1 - Math.abs((physics.y - 46.0) / 8.0);
+      targetFogDensity *= 1 + Math.max(0, band) * 0.35;
     }
     if (zoneLabel === 'TUNNEL') {
-      targetFogDensity = Math.max(targetFogDensity * 1.4, preset.fogDensity * 1.65);
+      targetFogDensity = Math.max(targetFogDensity * 1.45, preset.fogDensity * 1.75);
     }
     scene.fog.density += (targetFogDensity - scene.fog.density) * (1 - Math.exp(-3.5 * dt));
   }
