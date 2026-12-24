@@ -6,9 +6,9 @@ import {
   BIOMES,
   CAMERA_MODES,
   PHYSICS,
-  getUpcomingTurn,
   getZoneLabel,
   getZoneStateAt,
+  getTunnelSpan,
   getBiomeForDistance,
   detectDefaultQuality,
 } from './core/config.js';
@@ -26,7 +26,7 @@ const MAP_OPTIONS = [{ id: 'auto', shortLabel: 'Auto', label: 'AUTO TOUR' }, ...
 const container = document.getElementById('gameContainer');
 let qualityId = detectDefaultQuality();
 let quality = QUALITY_PRESETS[qualityId];
-let timeIndex = 1; // Bright Daylight showcase default
+let timeIndex = 0; // Start on Clear Cloudless Blue Sky showcase default
 let mapIndex = 1; // Alpine Pass default
 let paintIndex = 0;
 let cameraIndex = 3; // Orbit showcase behind title screen
@@ -53,7 +53,7 @@ container.appendChild(renderer.domElement);
 const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 900);
+const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 2500);
 
 const hemiLight = new THREE.HemisphereLight(0xb0d9ff, 0x3b4e34, 1.25);
 scene.add(hemiLight);
@@ -153,23 +153,46 @@ function applyPaint(idx) {
   ui.setPaintIndex(paintIndex);
 }
 
+let snapCameraNow = false;
+const BEST_DIST_KEY = 'alpine_horizon_best_m';
+
+function getBestMeters() {
+  try {
+    return Number(localStorage.getItem(BEST_DIST_KEY) || 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveBestMeters(m) {
+  try {
+    localStorage.setItem(BEST_DIST_KEY, String(Math.round(m)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function restartRun() {
   audio.unlock();
   physics.reset();
   particles.clearSkids?.();
   camFollowAngle = physics.heading;
+  camPitchLag = physics.roadPitch;
   camRoll = 0;
-  world.update(0, 0, 0.016);
+  snapCameraNow = true;
+  world._lastSnapZ = null;
+  world.update(0, 0, 0);
   endShown = false;
   crashTimer = 0;
   paused = false;
   started = true;
   cameraIndex = 0;
+  camera.fov = 58;
+  camera.updateProjectionMatrix();
   ui.hideEndScreen();
   ui.setOverlayVisible(false);
   ui.setHudVisible(true);
   ui.setCameraLabel(CAMERA_MODES[cameraIndex]);
-  ui.updateTurnAlert(null);
 }
 
 const ui = createUI({
@@ -179,7 +202,9 @@ const ui = createUI({
       started = true;
       cameraIndex = 0;
       camFollowAngle = physics.heading;
+      camPitchLag = physics.roadPitch;
       camRoll = 0;
+      snapCameraNow = true;
       ui.setCameraLabel(CAMERA_MODES[cameraIndex]);
     }
     paused = false;
@@ -264,6 +289,13 @@ function wrapAngle(a) {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
+let skyCycleTime = 0; // Start on Clear Sky -> Cloudy -> Afternoon -> Sunset -> Moonlight -> Aurora (~8.5 min full cycle!)
+const SKY_CYCLE_ORDER = [0, 1, 2, 3, 4, 5];
+const SKY_PHASE_SEC = 85;
+const tmpSkyColA = new THREE.Color();
+const tmpSkyColB = new THREE.Color();
+let camPitchLag = 0;
+
 function updateCamera(dt) {
   const mode = CAMERA_MODES[cameraIndex];
   car.setDriverHeadVisible?.(mode !== 'Cockpit');
@@ -278,8 +310,9 @@ function updateCamera(dt) {
   const driftIntensity = Math.max(0, Math.min(1, physics.driftIntensity ?? (isDrifting ? 1 : 0)));
   const isChase = mode === 'Chase';
 
-  const baseFov = physics.nitroActive ? 72 : 58 + Math.min(10, Math.abs(physics.speed) * 0.14);
-  const driftFovBoost = mode === 'Orbit' ? 0 : driftIntensity * (isChase ? 4.8 : 3.0);
+  // Steady, crisp FOV — NO distracting camera zoom-out when holding Nitro!
+  const baseFov = 58 + Math.min(4.5, Math.abs(physics.speed) * 0.048);
+  const driftFovBoost = mode === 'Orbit' ? 0 : driftIntensity * (isChase ? 3.2 : 1.8);
   const targetFov = baseFov + driftFovBoost;
   if (Math.abs(targetFov - camera.fov) > 0.001) {
     camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6.5 * dt));
@@ -311,8 +344,8 @@ function updateCamera(dt) {
   }
 
   if (mode === 'Hood') {
-    camera.position.set(x + fx * 0.8 + sx, y + 1.18 + sy, z + fz * 0.8);
-    camera.lookAt(x + fx * 32, y + 0.92 + Math.sin(physics.roadPitch) * 32, z + fz * 32);
+    camera.position.set(x + fx * 1.38 + sx, y + 1.06 + sy, z + fz * 1.38);
+    camera.lookAt(x + fx * 32, y + 0.90 + Math.sin(physics.roadPitch) * 32, z + fz * 32);
     return;
   }
 
@@ -349,14 +382,22 @@ function updateCamera(dt) {
   const angleDiff = wrapAngle(targetFollowAngle - camFollowAngle);
   camFollowAngle = wrapAngle(camFollowAngle + angleDiff * (1 - Math.exp(-followRate * dt)));
 
-  const dist = (physics.nitroActive ? 8.2 + driftIntensity * 0.65 : 6.8 + Math.min(0.85, Math.abs(physics.speed) * 0.01) + driftIntensity * 0.95);
-  const camHeight = 2.5 + driftIntensity * 0.18 - Math.sin(physics.roadPitch) * 1.5;
+  // Keep camera distance steady (NO zoom-out when holding Nitro!)
+  const dist = 6.9 + driftIntensity * 0.65;
+  const camHeight = 2.5 + driftIntensity * 0.16 - Math.sin(physics.roadPitch) * 1.5;
   targetCamPos.set(
     x + Math.sin(camFollowAngle) * dist,
     y + camHeight,
     z + Math.cos(camFollowAngle) * dist
   );
-  camera.position.lerp(targetCamPos, 1 - Math.exp(-(isDrifting ? 8.6 : 8.2) * dt));
+  if (snapCameraNow) {
+    // Instant snap at spawn/restart — NEVER drag the camera backward across the map!
+    camera.position.copy(targetCamPos);
+    camPitchLag = physics.roadPitch;
+    snapCameraNow = false;
+  } else {
+    camera.position.lerp(targetCamPos, 1 - Math.exp(-(isDrifting ? 8.6 : 8.2) * dt));
+  }
   camera.position.x += sx;
   camera.position.y += sy;
 
@@ -366,9 +407,11 @@ function updateCamera(dt) {
     : h;
   const lfx = -Math.sin(lookAngle);
   const lfz = -Math.cos(lookAngle);
+  // Vertical pitch lag makes climbing uphill & plunging downhill over crests genuinely felt!
+  camPitchLag += (physics.roadPitch - camPitchLag) * (1 - Math.exp(-3.2 * dt));
   lookTarget.set(
     x + lfx * lookDist,
-    y + 0.86 + Math.sin(physics.roadPitch) * lookDist,
+    y + 0.86 + Math.sin(camPitchLag * 0.72 + physics.roadPitch * 0.28) * lookDist,
     z + lfz * lookDist
   );
   camera.lookAt(lookTarget);
@@ -409,28 +452,50 @@ function animate(now) {
     if (physics.crashed) {
       if (!endShown) {
         endShown = true;
-        crashTimer = 2.4;
         if (physics.crashInfo) {
           particles.emitSparks(
             physics.crashInfo.x,
             physics.crashInfo.y,
             physics.crashInfo.z,
-            28
+            32
           );
         }
         audio.playImpact(1.0);
         ui.triggerCrashFlash();
-        ui.showEndScreen({ finished: false, distanceMeters: physics.distance, countdownSec: 2 });
-      } else {
-        crashTimer -= dt;
-        ui.updateCrashCountdown(Math.max(1, Math.ceil(crashTimer)));
-        if (crashTimer <= 0) {
-          restartRun();
-        }
+        const prevBest = getBestMeters();
+        const isNewRecord = physics.distance > prevBest;
+        const bestMeters = isNewRecord ? physics.distance : prevBest;
+        if (isNewRecord) saveBestMeters(bestMeters);
+        // Leave shareable Achievement Card on screen — NO auto-restart countdown!
+        ui.showEndScreen({
+          finished: false,
+          distanceMeters: physics.distance,
+          topSpeedKmh: physics.maxSpeedKmh,
+          driveTime: physics.driveTime,
+          maxDriftTime: physics.maxDriftTime,
+          bestMeters,
+          isNewRecord,
+        });
       }
     } else if (physics.finished && !endShown) {
       endShown = true;
-      ui.showEndScreen({ finished: true, distanceMeters: physics.distance });
+      // 10 km finish celebration spark burst!
+      for (const side of [-2.4, 0, 2.4]) {
+        particles.emitSparks(physics.x + side, physics.y + 1.8, physics.z - 2.0, 24);
+      }
+      const prevBest = getBestMeters();
+      const isNewRecord = physics.distance > prevBest;
+      const bestMeters = isNewRecord ? physics.distance : prevBest;
+      if (isNewRecord) saveBestMeters(bestMeters);
+      ui.showEndScreen({
+        finished: true,
+        distanceMeters: physics.distance,
+        topSpeedKmh: physics.maxSpeedKmh,
+        driveTime: physics.driveTime,
+        maxDriftTime: physics.maxDriftTime,
+        bestMeters,
+        isNewRecord,
+      });
     }
   }
 
@@ -446,19 +511,85 @@ function animate(now) {
     steerAngle: physics.steerAngle,
     braking: physics.braking,
     nitroActive: physics.nitroActive,
+    nitroHoldTime: physics.nitroHoldTime || 0,
     headlightsOn,
     pitch: physics.pitch,
     roll: physics.roll,
     dt,
   });
 
-  const preset = TIME_PRESETS[timeIndex];
+  // Smooth continuous dynamic Day -> Golden Sunset -> Night -> Dawn sky cycle!
+  if (!paused) skyCycleTime += dt;
+  const totalCycle = SKY_CYCLE_ORDER.length * SKY_PHASE_SEC;
+  const cyclePos = (skyCycleTime % totalCycle) / SKY_PHASE_SEC;
+  const idxA = Math.floor(cyclePos) % SKY_CYCLE_ORDER.length;
+  const idxB = (idxA + 1) % SKY_CYCLE_ORDER.length;
+  const blendT = cyclePos - Math.floor(cyclePos);
+  const pA = TIME_PRESETS[SKY_CYCLE_ORDER[idxA]];
+  const pB = TIME_PRESETS[SKY_CYCLE_ORDER[idxB]];
+  const lerpVal = (a, b) => a + (b - a) * blendT;
+
+  const zStateNow = getZoneStateAt(physics.z);
+  const tSpanNow = getTunnelSpan(zStateNow.primary.idx);
+  const distToTunnelExit =
+    tSpanNow.active && tSpanNow.isEnd ? Math.max(0, tSpanNow.end - zStateNow.localDist) : 9999;
+  const zoneLabel = getZoneLabel(physics.z);
+  const inTunnel = zoneLabel === 'TUNNEL';
+  const activeZone = inTunnel ? 'tunnel' : zStateNow.primary.zone;
+  const tunnelDarkTarget = inTunnel ? 1.0 : 0.0;
+  animate._tunnelDark =
+    animate._tunnelDark === undefined
+      ? tunnelDarkTarget
+      : animate._tunnelDark + (tunnelDarkTarget - animate._tunnelDark) * (1 - Math.exp(-5.0 * dt));
+  const tDark = animate._tunnelDark;
+
+  world.applyBlendedTime(pA, pB, blendT);
   sunLight.position.set(
-    physics.x + preset.sunDir[0] * 78,
-    physics.y + preset.sunDir[1] * 78,
-    physics.z + preset.sunDir[2] * 78
+    physics.x + lerpVal(pA.sunDir[0], pB.sunDir[0]) * 78,
+    physics.y + lerpVal(pA.sunDir[1], pB.sunDir[1]) * 78,
+    physics.z + lerpVal(pA.sunDir[2], pB.sunDir[2]) * 78
   );
   sunLight.target.position.set(physics.x, physics.y, physics.z);
+  tmpSkyColA.setHex(pA.sunColor);
+  tmpSkyColB.setHex(pB.sunColor);
+  sunLight.color.copy(tmpSkyColA).lerp(tmpSkyColB, blendT);
+  // Pitch-black tunnel: cut daylight sun/hemi almost completely when inside!
+  sunLight.intensity = lerpVal(pA.sunIntensity, pB.sunIntensity) * (1 - tDark * 0.96);
+
+  tmpSkyColA.setHex(pA.hemiSky);
+  tmpSkyColB.setHex(pB.hemiSky);
+  hemiLight.color.copy(tmpSkyColA).lerp(tmpSkyColB, blendT);
+  tmpSkyColA.setHex(pA.hemiGround);
+  tmpSkyColB.setHex(pB.hemiGround);
+  hemiLight.groundColor.copy(tmpSkyColA).lerp(tmpSkyColB, blendT);
+  hemiLight.intensity = lerpVal(pA.hemiIntensity, pB.hemiIntensity) * (1 - tDark * 0.92);
+  renderer.toneMappingExposure = lerpVal(pA.exposure, pB.exposure, blendT) * (1 + tDark * 0.14);
+
+  if (scene.fog) {
+    tmpSkyColA.setHex(pA.fogColor);
+    tmpSkyColB.setHex(pB.fogColor);
+    scene.fog.color.copy(tmpSkyColA).lerp(tmpSkyColB, blendT);
+    if (tDark > 0.01) {
+      tmpSkyColA.setHex(0x030407);
+      scene.fog.color.lerp(tmpSkyColA, tDark * 0.96);
+    }
+    if (scene.background?.isColor) {
+      scene.background.copy(scene.fog.color);
+    }
+  }
+  // Auto-turn ON Ferrari headlights the moment you enter the dark tunnel!
+  const skyHeadlights = blendT < 0.5 ? pA.headlightsOn : pB.headlightsOn;
+  headlightsOn = inTunnel || tDark > 0.15 || skyHeadlights;
+  const preset = {
+    id: blendT < 0.5 ? pA.id : pB.id,
+    // Deep inside long tunnels, dense dark fog hides the clipped 460m mesh end seamlessly;
+    // opens up cleanly only when approaching the REAL exit portal (< 260m)!
+    fogDensity: inTunnel
+      ? distToTunnelExit < 260
+        ? 0.0022 + (distToTunnelExit / 260) * 0.0052
+        : 0.0074
+      : lerpVal(pA.fogDensity, pB.fogDensity),
+  };
 
   world.update(physics.z, physics.distance, dt);
 
@@ -470,8 +601,6 @@ function animate(now) {
     }
   }
 
-  const zoneLabel = getZoneLabel(physics.z);
-  const activeZone = zoneLabel === 'TUNNEL' ? 'tunnel' : getZoneStateAt(physics.z).primary.zone;
   const activeBiomeId = world.forcedBiomeId === 'auto' ? getBiomeForDistance(physics.distance).id : world.forcedBiomeId;
 
   // #8 Cloud Summit & Tunnel Atmosphere: crystal-clear crisp air above sea-of-clouds; cozy denser fog in tunnels
@@ -484,8 +613,8 @@ function animate(now) {
       const band = 1 - Math.abs((physics.y - 46.0) / 8.0);
       targetFogDensity *= 1 + Math.max(0, band) * 0.35;
     }
-    if (zoneLabel === 'TUNNEL') {
-      targetFogDensity = Math.max(targetFogDensity * 1.45, preset.fogDensity * 1.75);
+    if (inTunnel) {
+      targetFogDensity = preset.fogDensity;
     }
     scene.fog.density += (targetFogDensity - scene.fog.density) * (1 - Math.exp(-3.5 * dt));
   }
@@ -511,10 +640,6 @@ function animate(now) {
     drifting: physics.drifting,
     active: activePlay,
   });
-
-  if (activePlay) {
-    ui.updateTurnAlert(getUpcomingTurn(physics.z));
-  }
 
   ui.updateStats({
     biome: `${biomeLabel} • ${zoneLabel}`,

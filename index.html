@@ -40,15 +40,6 @@
 
     </header>
 
-    <!-- Rally Co-Driver Sharp Turn Warning -->
-    <div id="turnAlert" class="turn-alert hidden" aria-live="polite">
-      <svg class="turn-arrow" viewBox="0 0 28 24" aria-hidden="true">
-        <path d="M16 3L6 12l10 9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="square" />
-        <path d="M24 3L14 12l10 9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="square" />
-      </svg>
-      <span id="turnLabel">SHARP LEFT</span>
-    </div>
-
     <div id="toastArea" class="toast-area"></div>
 
     <!-- Bottom-Left Ghost Track Radar -->
@@ -112,19 +103,42 @@
       </div>
     </section>
 
-    <!-- Crash / 1000km Finish Overlay -->
+    <!-- Crash / 10km Finish Shareable Achievement Card -->
     <section id="endOverlay" class="end-overlay hidden">
       <div class="end-panel">
+        <div class="end-brand">
+          <span class="end-brand-name">ALPINE HORIZON</span>
+          <span class="end-brand-url">chipdragonz.github.io/alpine-horizon</span>
+        </div>
         <div id="endKicker" class="end-kicker">BARRIER IMPACT</div>
         <h2 id="endTitle" class="end-title">WRECKED</h2>
+        <div id="endRecordBadge" class="end-record hidden">NEW RECORD</div>
         <div class="end-stat">
           <strong id="endDist">0.00</strong>
           <span>/ 1000.00 KM</span>
         </div>
+        <div class="end-metrics">
+          <div class="end-metric">
+            <span class="m-label">TOP SPEED</span>
+            <strong id="endTopSpeed">0 KM/H</strong>
+          </div>
+          <div class="end-metric">
+            <span class="m-label">TIME</span>
+            <strong id="endTime">00:00</strong>
+          </div>
+          <div class="end-metric">
+            <span class="m-label">BEST DRIFT</span>
+            <strong id="endDrift">0.0s</strong>
+          </div>
+          <div class="end-metric">
+            <span class="m-label">BEST DIST</span>
+            <strong id="endBest">0.00 KM</strong>
+          </div>
+        </div>
         <div class="end-actions">
           <button id="retryBtn" class="play-cta" type="button">RESTART</button>
         </div>
-        <div id="endHint" class="end-hint">Auto restarting from 0.00 km in 2s — press R or ENTER</div>
+        <div id="endHint" class="end-hint">Screenshot to share your run • Press R or ENTER to restart</div>
       </div>
     </section>
 

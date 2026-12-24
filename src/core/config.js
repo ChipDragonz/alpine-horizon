@@ -10,21 +10,21 @@ export const MAX_DRIVE_OFFSET = HALF_ROAD + 0.45;
 // 4-lane highway centerlines (negative = oncoming left lanes, positive = player right lanes)
 export const LANE_OFFSETS = [-5.0, -1.75, 1.75, 5.0];
 
-export const GOAL_DISTANCE_METERS = 1_000_000; // 1000 km target
+export const GOAL_DISTANCE_METERS = 1_000_000; // 1000 km endless alpine challenge
 
 export const PHYSICS = {
-  maxSpeed: 46,          // m/s (~165 km/h — controllable cruising & hairpin speed)
-  nitroMaxSpeed: 66,     // m/s (~238 km/h)
-  accel: 16,
-  nitroAccel: 28,
-  brakeDecel: 42,
+  maxSpeed: 50,          // m/s (~180 km/h normal cruising)
+  nitroMaxSpeed: 100,    // m/s (~360 km/h exhilarating upper cap)
+  accel: 17,
+  nitroAccel: 22,
+  brakeDecel: 46,
   reverseMax: -16,
-  coastDrag: 5.5,
-  aeroDrag: 0.0044,
+  coastDrag: 6.2,
+  aeroDrag: 0.0046,
   maxSteerAngle: 0.54,
   steerSpeed: 5.6,
-  nitroDrain: 24,        // %/s
-  nitroRegen: 9.0,       // %/s
+  nitroDrain: 0,         // infinite nitro!
+  nitroRegen: 100,
   crashMinSpeed: 4.5,    // touching guardrail faster than this wrecks the car
 };
 
@@ -122,94 +122,146 @@ export const QUALITY_PRESETS = {
 
 export const TIME_PRESETS = [
   {
-    id: 'dawn',
-    label: 'Bình minh',
-    zenith: 0x1a3060,
-    mid: 0x9b6682,
-    horizon: 0xffb38a,
-    fogColor: 0xe6a892,
-    fogDensity: 0.0019,
-    sunColor: 0xffe4bd,
-    sunGlow: 0xff9b66,
-    sunDir: [0.52, 0.14, -0.84],
-    sunIntensity: 2.8,
-    hemiSky: 0xffc7a8,
-    hemiGround: 0x353b4a,
-    hemiIntensity: 1.1,
-    exposure: 1.08,
-    starStrength: 0.12,
-    cloudColor: 0xffd9c4,
-    cloudOpacity: 0.55,
-    lakeColor: 0x35506d,
-    lampsOn: true,
-    headlightsOn: true,
+    id: 'clear',
+    label: 'Quang đãng',
+    zenith: 0x0a49b8,
+    mid: 0x3592f0,
+    horizon: 0xbfe8ff,
+    fogColor: 0x99d2f7,
+    fogDensity: 0.00055,
+    sunColor: 0xfffaf0,
+    sunGlow: 0xffe8a3,
+    sunDir: [0.34, 0.70, -0.63],
+    sunIntensity: 3.4,
+    hemiSky: 0x9ad4ff,
+    hemiGround: 0x3b5232,
+    hemiIntensity: 1.28,
+    exposure: 1.02,
+    starStrength: 0.0,
+    auroraStrength: 0.0,
+    cloudColor: 0xffffff,
+    cloudOpacity: 0.0, // Truly crystal-clear cloudless sky!
+    lakeColor: 0x0a98eb,
+    lampsOn: false,
+    headlightsOn: false,
   },
   {
-    id: 'day',
-    label: 'Ban ngày',
-    zenith: 0x165fae,
-    mid: 0x5ca4e0,
-    horizon: 0xd8edff,
-    fogColor: 0xc2def4,
-    fogDensity: 0.0014,
-    sunColor: 0xfffaf0,
-    sunGlow: 0xffe8ba,
-    sunDir: [0.38, 0.62, -0.68],
-    sunIntensity: 3.1,
-    hemiSky: 0xb0d9ff,
-    hemiGround: 0x3b4e34,
-    hemiIntensity: 1.25,
-    exposure: 1.0,
+    id: 'cloudy',
+    label: 'Nhiều mây',
+    zenith: 0x225a9c,
+    mid: 0x6299cf,
+    horizon: 0xd4e8fa,
+    fogColor: 0xb8d4ed,
+    fogDensity: 0.00072,
+    sunColor: 0xfff5e6,
+    sunGlow: 0xffe4c4,
+    sunDir: [0.46, 0.56, -0.69],
+    sunIntensity: 2.8,
+    hemiSky: 0xc2def7,
+    hemiGround: 0x3d4d3a,
+    hemiIntensity: 1.32,
+    exposure: 1.00,
     starStrength: 0.0,
-    cloudColor: 0xffffff,
-    cloudOpacity: 0.65,
-    lakeColor: 0x195c8c,
+    auroraStrength: 0.0,
+    cloudColor: 0xf4f8fc,
+    cloudOpacity: 0.94, // Rich lush billowing clouds!
+    lakeColor: 0x1678ba,
+    lampsOn: false,
+    headlightsOn: false,
+  },
+  {
+    id: 'afternoon',
+    label: 'Chiều tà',
+    zenith: 0x184894,
+    mid: 0x6880b8,
+    horizon: 0xffc88a,
+    fogColor: 0xe6b485,
+    fogDensity: 0.00072,
+    sunColor: 0xffde9e,
+    sunGlow: 0xffaa52,
+    sunDir: [-0.42, 0.30, -0.86],
+    sunIntensity: 3.3,
+    hemiSky: 0xffd09c,
+    hemiGround: 0x3e3b30,
+    hemiIntensity: 1.12,
+    exposure: 1.06,
+    starStrength: 0.0,
+    auroraStrength: 0.0,
+    cloudColor: 0xffe2ba,
+    cloudOpacity: 0.38,
+    lakeColor: 0x107ec2,
     lampsOn: false,
     headlightsOn: false,
   },
   {
     id: 'golden',
     label: 'Hoàng hôn',
-    zenith: 0x16244f,
-    mid: 0x873f5b,
-    horizon: 0xff9c4a,
-    fogColor: 0xd87e52,
-    fogDensity: 0.0018,
-    sunColor: 0xffd28e,
-    sunGlow: 0xff7b36,
-    sunDir: [-0.46, 0.13, -0.88],
-    sunIntensity: 3.3,
-    hemiSky: 0xffa670,
-    hemiGround: 0x362a33,
-    hemiIntensity: 1.0,
+    zenith: 0x142266,
+    mid: 0xa6385e,
+    horizon: 0xff8230,
+    fogColor: 0xd96e3f,
+    fogDensity: 0.00080,
+    sunColor: 0xffc873,
+    sunGlow: 0xff5f1f,
+    sunDir: [-0.52, 0.12, -0.85],
+    sunIntensity: 3.2,
+    hemiSky: 0xff9a5e,
+    hemiGround: 0x382834,
+    hemiIntensity: 1.02,
     exposure: 1.12,
-    starStrength: 0.22,
-    cloudColor: 0xffc091,
-    cloudOpacity: 0.58,
-    lakeColor: 0x263850,
+    starStrength: 0.25,
+    auroraStrength: 0.0,
+    cloudColor: 0xffb37a,
+    cloudOpacity: 0.62,
+    lakeColor: 0x0e6fb3,
     lampsOn: true,
     headlightsOn: true,
   },
   {
     id: 'night',
-    label: 'Ban đêm',
-    zenith: 0x03060f,
-    mid: 0x0a1530,
-    horizon: 0x1a2d52,
-    fogColor: 0x091124,
-    fogDensity: 0.0024,
-    sunColor: 0xc8deff,
-    sunGlow: 0x6b8cc7,
-    sunDir: [0.34, 0.38, -0.86],
-    sunIntensity: 1.2,
-    hemiSky: 0x4c68a8,
-    hemiGround: 0x1a2236,
-    hemiIntensity: 0.96,
-    exposure: 1.32,
+    label: 'Ánh trăng',
+    zenith: 0x020618,
+    mid: 0x081a3e,
+    horizon: 0x193469,
+    fogColor: 0x0a1836,
+    fogDensity: 0.00095,
+    sunColor: 0xd9ebff,
+    sunGlow: 0x628cd9,
+    sunDir: [0.36, 0.44, -0.82],
+    sunIntensity: 1.4,
+    hemiSky: 0x567ac2,
+    hemiGround: 0x18243a,
+    hemiIntensity: 1.06,
+    exposure: 1.36,
     starStrength: 1.0,
-    cloudColor: 0x2e4166,
-    cloudOpacity: 0.28,
-    lakeColor: 0x09172e,
+    auroraStrength: 0.0,
+    cloudColor: 0x324c78,
+    cloudOpacity: 0.08,
+    lakeColor: 0x0c4478,
+    lampsOn: true,
+    headlightsOn: true,
+  },
+  {
+    id: 'aurora',
+    label: 'Cực quang',
+    zenith: 0x02081a,
+    mid: 0x062138,
+    horizon: 0x0f3b4f,
+    fogColor: 0x071f2e,
+    fogDensity: 0.00088,
+    sunColor: 0x9ef7e4,
+    sunGlow: 0x26d99a,
+    sunDir: [0.38, 0.42, -0.82],
+    sunIntensity: 1.5,
+    hemiSky: 0x39b89c,
+    hemiGround: 0x10212b,
+    hemiIntensity: 1.12,
+    exposure: 1.38,
+    starStrength: 1.0,
+    auroraStrength: 1.0, // Shimmering green/teal/violet Aurora Borealis!
+    cloudColor: 0x1a404f,
+    cloudOpacity: 0.0,
+    lakeColor: 0x0b5770,
     lampsOn: true,
     headlightsOn: true,
   },
@@ -220,79 +272,79 @@ export const BIOMES = [
     id: 'alpine',
     label: 'ALPINE PASS',
     shortLabel: 'Alpine',
-    grass: [0.19, 0.36, 0.18],
-    meadow: [0.28, 0.42, 0.20],
-    rock: [0.36, 0.38, 0.42],
-    snow: [0.90, 0.93, 0.97],
+    grass: [0.16, 0.34, 0.14],
+    meadow: [0.24, 0.40, 0.17],
+    rock: [0.26, 0.27, 0.30],
+    snow: [0.88, 0.91, 0.95],
     foliage: 0x1b472a,
     foliageAlt: 0x245a36,
-    snowShift: 0,
-    lakeColor: 0x263850,
+    snowShift: 18,
+    lakeColor: 0x1080c4,
   },
   {
     id: 'autumn',
     label: 'AUTUMN RIDGE',
     shortLabel: 'Mùa thu',
-    grass: [0.38, 0.33, 0.16],
-    meadow: [0.54, 0.37, 0.15],
-    rock: [0.38, 0.34, 0.33],
-    snow: [0.89, 0.88, 0.87],
+    grass: [0.36, 0.31, 0.14],
+    meadow: [0.50, 0.34, 0.13],
+    rock: [0.32, 0.27, 0.25],
+    snow: [0.88, 0.86, 0.84],
     foliage: 0x8c4218,
     foliageAlt: 0xb56d1c,
-    snowShift: 4,
-    lakeColor: 0x3b4859,
+    snowShift: 22,
+    lakeColor: 0x1278b0,
   },
   {
     id: 'glacier',
     label: 'GLACIER SUMMIT',
     shortLabel: 'Băng giá',
-    grass: [0.46, 0.54, 0.60],
-    meadow: [0.68, 0.75, 0.82],
-    rock: [0.34, 0.40, 0.48],
-    snow: [0.93, 0.96, 1.0],
+    grass: [0.36, 0.44, 0.50],
+    meadow: [0.52, 0.60, 0.68],
+    rock: [0.26, 0.32, 0.40],
+    snow: [0.92, 0.96, 1.0],
     foliage: 0x2b4d4f,
     foliageAlt: 0x4b6e78,
-    snowShift: -15,
-    lakeColor: 0x1c4a6b,
+    snowShift: -6,
+    lakeColor: 0x0e8fc7,
   },
   {
     id: 'emerald',
     label: 'FJORD VALLEY',
     shortLabel: 'Vịnh xanh',
-    grass: [0.14, 0.34, 0.24],
-    meadow: [0.22, 0.40, 0.29],
-    rock: [0.28, 0.32, 0.36],
-    snow: [0.86, 0.91, 0.95],
+    grass: [0.12, 0.32, 0.20],
+    meadow: [0.19, 0.38, 0.25],
+    rock: [0.22, 0.25, 0.29],
+    snow: [0.86, 0.90, 0.94],
     foliage: 0x154030,
     foliageAlt: 0x1f5944,
-    snowShift: -2,
-    lakeColor: 0x0e5e68,
+    snowShift: 14,
+    lakeColor: 0x0b96a8,
   },
   {
     id: 'canyon',
     label: 'RED CANYON',
     shortLabel: 'Hẻm đỏ',
-    grass: [0.62, 0.36, 0.22],
-    meadow: [0.74, 0.48, 0.28],
-    rock: [0.56, 0.26, 0.16],
-    snow: [0.88, 0.72, 0.56],
+    grass: [0.56, 0.32, 0.19],
+    meadow: [0.68, 0.43, 0.24],
+    rock: [0.46, 0.21, 0.13],
+    snow: [0.86, 0.70, 0.54],
     foliage: 0x5c6b32,
     foliageAlt: 0x7b7d3c,
-    snowShift: 18,
-    lakeColor: 0x1f4f63,
+    snowShift: 28,
+    lakeColor: 0x1284b5,
   },
   {
     id: 'sakura',
     label: 'SAKURA PASS',
     shortLabel: 'Anh đào',
-    grass: [0.24, 0.39, 0.22],
-    meadow: [0.34, 0.46, 0.28],
-    rock: [0.35, 0.36, 0.40],
-    snow: [0.95, 0.91, 0.94],
+    grass: [0.20, 0.36, 0.18],
+    meadow: [0.30, 0.44, 0.24],
+    rock: [0.27, 0.27, 0.31],
+    snow: [0.92, 0.89, 0.92],
     foliage: 0xe68ca6,
     foliageAlt: 0xf7b9cc,
-    snowShift: 2,
-    lakeColor: 0x2c4a6b,
+    snowShift: 16,
+    lakeColor: 0x1680c4,
   },
 ];
 
@@ -316,8 +368,13 @@ export const ZONE_TYPES = [
   'cloud_summit',    // #8: High-altitude alpine crest above a sea of clouds
 ];
 
-export const CHUNK_LEN = 480;
-const BLEND_MARGIN = 70;
+export const CHUNK_LEN = 960;
+export const TUNNEL_START = 120;
+export const TUNNEL_END = 840;
+export const ARCH_CENTER = CHUNK_LEN * 0.5;
+export const ARCH_SPAN_HALF = 105;
+export const ARCH_CAMBER_AMP = 18.0;
+const BLEND_MARGIN = 110;
 
 function seededHash(idx, salt = 0) {
   const s = Math.sin(idx * 127.1 + salt * 311.7 + 74.7) * 43758.5453123;
@@ -337,26 +394,47 @@ export function getChunkMeta(chunkIdx) {
       hasWindFarm: true,
     };
   }
-  const zRoll = seededHash(chunkIdx, 1);
-  // Deterministic non-repeating zone selection (never same zone twice in a row)
-  const prevIdx = chunkIdx - 1;
-  let zoneIdx = Math.floor(zRoll * ZONE_TYPES.length) % ZONE_TYPES.length;
-  if (chunkIdx > 1 && zoneIdx === Math.floor(seededHash(prevIdx, 1) * ZONE_TYPES.length) % ZONE_TYPES.length) {
-    zoneIdx = (zoneIdx + 1 + Math.floor(seededHash(chunkIdx, 9) * 3)) % ZONE_TYPES.length;
+  const rawZoneIdx = (k) => {
+    if (k <= 0) return 0;
+    let zi = Math.floor(seededHash(k, 1) * ZONE_TYPES.length) % ZONE_TYPES.length;
+    if (k > 1 && zi === Math.floor(seededHash(k - 1, 1) * ZONE_TYPES.length) % ZONE_TYPES.length) {
+      zi = (zi + 1 + Math.floor(seededHash(k, 9) * 3)) % ZONE_TYPES.length;
+    }
+    return zi;
+  };
+  const isRawMegaTunnel = (k) =>
+    k >= 1 && ZONE_TYPES[rawZoneIdx(k)] === 'deep_gorge' && seededHash(k, 5) < 0.65 && seededHash(k, 11) < 0.55;
+  const isRawOceanBridge = (k) =>
+    k >= 1 && ZONE_TYPES[rawZoneIdx(k)] === 'lake_causeway' && seededHash(k, 13) < 0.52;
+
+  let zone = ZONE_TYPES[rawZoneIdx(chunkIdx)];
+  let hasTunnel = zone === 'deep_gorge' && seededHash(chunkIdx, 5) < 0.65;
+  let isOceanBridge = zone === 'lake_causeway' && seededHash(chunkIdx, 13) < 0.52;
+
+  // Continue multi-km mega-tunnels (1.7..2.7 km) & multi-km ocean bridges (1.9..2.9 km) seamlessly!
+  if (isRawMegaTunnel(chunkIdx - 1) || (isRawMegaTunnel(chunkIdx - 2) && seededHash(chunkIdx - 2, 12) < 0.45)) {
+    zone = 'deep_gorge';
+    hasTunnel = true;
+    isOceanBridge = false;
+  } else if (isRawOceanBridge(chunkIdx - 1) || (isRawOceanBridge(chunkIdx - 2) && seededHash(chunkIdx - 2, 14) < 0.5)) {
+    zone = 'lake_causeway';
+    isOceanBridge = true;
+    hasTunnel = false;
   }
-  const zone = ZONE_TYPES[zoneIdx];
 
   const dir = seededHash(chunkIdx, 3) < 0.5 ? -1 : 1;
   const amp = 26 + seededHash(chunkIdx, 4) * 20;
-  const hasTunnel = zone === 'deep_gorge' && seededHash(chunkIdx, 5) < 0.55;
-  const hasArch = (zone === 'lake_causeway' || zone === 'deep_gorge') && !hasTunnel && seededHash(chunkIdx, 6) < 0.65;
+  const tunnelLenChunks = hasTunnel ? (seededHash(chunkIdx, 11) < 0.55 ? 2 : 1) : 0;
+  const bridgeLenChunks = isOceanBridge ? (seededHash(chunkIdx, 14) < 0.5 ? 3 : 2) : 1;
+  const hasArch = (zone === 'lake_causeway' || zone === 'deep_gorge') && !hasTunnel && !isOceanBridge && seededHash(chunkIdx, 6) < 0.70;
+  const archShort = hasArch && seededHash(chunkIdx, 15) < 0.45;
   const hasWindFarm = (zone === 'alpine_valley' || zone === 'flower_meadow' || zone === 'cliffside_drop') && seededHash(chunkIdx, 7) < 0.60;
 
   // Track shape (#10 Nitro Straight, #11 S-Curve Chicane, #12 Hairpin, plus Sweep)
   // Force straight alignment on tunnel & steel arch bridge chunks so masonry/ribs never clip curves!
   const tRoll = seededHash(chunkIdx, 2);
   let track = 'sweep';
-  if (hasTunnel || hasArch) {
+  if (hasTunnel || hasArch || isOceanBridge) {
     track = 'straight';
   } else if (zone === 'lake_causeway') {
     track = tRoll < 0.60 ? 'straight' : 'sweep';
@@ -370,7 +448,23 @@ export function getChunkMeta(chunkIdx) {
     track = 'hairpin';
   }
 
-  return { idx: chunkIdx, zone, track, dir, amp, hasTunnel, hasArch, hasWindFarm };
+  return { idx: chunkIdx, zone, track, dir, amp, hasTunnel, tunnelLenChunks, hasArch, archShort, isOceanBridge, bridgeLenChunks, hasWindFarm };
+}
+
+// Single source of truth for multi-chunk mega-tunnel continuity (no fake mid-tunnel portals!)
+export function getTunnelSpan(chunkIdx) {
+  if (chunkIdx <= 0) return { active: false, start: TUNNEL_START, end: TUNNEL_END, isStart: false, isEnd: false };
+  const m = getChunkMeta(chunkIdx);
+  if (!m.hasTunnel) return { active: false, start: TUNNEL_START, end: TUNNEL_END, isStart: false, isEnd: false };
+  const prevHas = chunkIdx > 1 && getChunkMeta(chunkIdx - 1).hasTunnel;
+  const nextHas = getChunkMeta(chunkIdx + 1).hasTunnel;
+  return {
+    active: true,
+    start: prevHas ? 0 : TUNNEL_START,
+    end: nextHas ? CHUNK_LEN : TUNNEL_END,
+    isStart: !prevHas,
+    isEnd: !nextHas,
+  };
 }
 
 // Gentle global macro sway (no discontinuous straightDamp — zero chunk-boundary teleports!)
@@ -428,16 +522,45 @@ function segmentCurveOffsetAndSlope(z) {
   };
 }
 
+// Exact smoothstep derivative wrt t
+function dSmoothstep(e0, e1, x) {
+  if (x <= e0 || x >= e1) return 0;
+  const t = (x - e0) / (e1 - e0);
+  return (6 * t * (1 - t)) / (e1 - e0);
+}
+
+// Smooth mask: 1.0 inside bored tunnel (dead straight x=0, dx=0!), gently easing 0<->1 over 240m outside portals
+function tunnelStraightMask(z) {
+  const dist = -z;
+  if (dist < 140) return { k: 0, dkDz: 0 };
+  const shifted = dist - 140;
+  const idx = Math.floor(shifted / CHUNK_LEN) + 1;
+  const local = shifted % CHUNK_LEN;
+  const ts = getTunnelSpan(idx);
+  if (!ts.active) {
+    return { k: 0, dkDz: 0 };
+  }
+  // Inside tunnel chunk (guarantee dead straight x=0, dx=0 throughout entire multi-km bore!)
+  // Ramps 0->1 inside 0..TUNNEL_START (120m) and 1->0 inside TUNNEL_END..CHUNK_LEN (120m) -> ZERO boundary step!
+  const inRamp = ts.isStart ? smoothstep(0, ts.start, local) : 1.0;
+  const dIn = ts.isStart ? dSmoothstep(0, ts.start, local) : 0;
+  const outRamp = ts.isEnd ? 1 - smoothstep(ts.end, CHUNK_LEN, local) : 1.0;
+  const dOut = ts.isEnd ? -dSmoothstep(ts.end, CHUNK_LEN, local) : 0;
+  return { k: inRamp * outRamp, dkDz: -(dIn * outRamp + inRamp * dOut) };
+}
+
 export function roadCenterX(z) {
   const b = baseRoadXAndSlope(z);
   const h = segmentCurveOffsetAndSlope(z);
-  return b.x + h.x;
+  const m = tunnelStraightMask(z);
+  return b.x * (1 - m.k) + h.x;
 }
 
 export function roadSlopeX(z) {
   const b = baseRoadXAndSlope(z);
   const h = segmentCurveOffsetAndSlope(z);
-  return b.dx + h.dx;
+  const m = tunnelStraightMask(z);
+  return b.dx * (1 - m.k) - b.x * m.dkDz + h.dx;
 }
 
 // Predicts sharpest upcoming turn 35..170m ahead for the co-driver warning badge
@@ -461,33 +584,33 @@ export function getUpcomingTurn(z) {
   };
 }
 
-// O(1) Zone-aware C1-continuous Hermite mountain pass elevation (6..78 m relief!)
+// O(1) Zone-aware C1-continuous Hermite mountain pass elevation (6..118 m dramatic real grades!)
 const ZONE_ELEV_BIAS = {
   lake_causeway: 4,
-  flower_meadow: 16,
-  canopy_avenue: 22,
-  deep_gorge: 28,
-  alpine_valley: 36,
-  cliffside_drop: 64,
-  cloud_summit: 78,
+  flower_meadow: 22,
+  canopy_avenue: 36,
+  deep_gorge: 44,
+  alpine_valley: 64,
+  cliffside_drop: 138,
+  cloud_summit: 175,
 };
 
 function rawChunkHeight(idx) {
   if (idx <= 0) return 6;
   const meta = getChunkMeta(idx);
   const zMid = -(140 + (idx - 0.5) * CHUNK_LEN);
-  // Macro Cloud Summit pass wave (~3.6 km period: ~1.8 km climb + ~1.8 km plunge)
-  const passWave = (Math.sin(-zMid * 0.001745 - Math.PI * 0.5) * 0.5 + 0.5) * 64;
-  if (meta.zone === 'lake_causeway') return 4 + passWave * 0.12;
-  if (meta.zone === 'cliffside_drop') return 46 + passWave * 0.65;
-  if (meta.zone === 'cloud_summit') return 60 + passWave * 0.45;
-  if (meta.hasTunnel) return 22 + passWave * 0.40;
-  return (ZONE_ELEV_BIAS[meta.zone] ?? 26) * 0.45 + passWave * 0.85;
+  // HARDCORE alpine rollercoaster pass relief (6..240+ m — steep 20-34% climbs & stomach-dropping plunges!)
+  const passWave = (Math.sin(-zMid * 0.00145 - Math.PI * 0.5) * 0.5 + 0.5) * 220;
+  if (meta.zone === 'lake_causeway') return 4 + passWave * 0.08;
+  if (meta.zone === 'cliffside_drop') return 135 + passWave * 0.36;
+  if (meta.zone === 'cloud_summit') return 165 + passWave * 0.32;
+  if (meta.hasTunnel) return 42 + passWave * 0.30;
+  return (ZONE_ELEV_BIAS[meta.zone] ?? 40) * 0.55 + passWave * 0.88;
 }
 
 function smoothNodeY(idx) {
   if (idx <= 0) return 6;
-  return 0.20 * rawChunkHeight(idx - 1) + 0.60 * rawChunkHeight(idx) + 0.20 * rawChunkHeight(idx + 1);
+  return 0.16 * rawChunkHeight(idx - 1) + 0.68 * rawChunkHeight(idx) + 0.16 * rawChunkHeight(idx + 1);
 }
 
 function boundaryKnotY(b) {
@@ -496,9 +619,10 @@ function boundaryKnotY(b) {
 
 function boundaryTangentY(b) {
   if (b <= 1) return 0;
-  const raw = 0.45 * (boundaryKnotY(b + 1) - boundaryKnotY(b - 1));
   const touchesTunnel = getChunkMeta(b - 1).hasTunnel || getChunkMeta(b).hasTunnel;
-  const maxTan = (touchesTunnel ? 0.035 : 0.095) * CHUNK_LEN;
+  // Real bored mountain tunnels stay nearly flat & straight vertically!
+  const maxTan = (touchesTunnel ? 0.015 : 0.34) * CHUNK_LEN;
+  const raw = 0.62 * (boundaryKnotY(b + 1) - boundaryKnotY(b - 1));
   return Math.max(-maxTan, Math.min(maxTan, raw));
 }
 
@@ -508,6 +632,7 @@ function roadElevationAndSlopeY(z) {
   const shifted = dist - 140;
   const idx = Math.floor(shifted / CHUNK_LEN) + 1;
   const u = (shifted % CHUNK_LEN) / CHUNK_LEN;
+  const meta = getChunkMeta(idx);
 
   const k1 = boundaryKnotY(idx);
   const k2 = boundaryKnotY(idx + 1);
@@ -516,23 +641,29 @@ function roadElevationAndSlopeY(z) {
 
   const u2 = u * u;
   const u3 = u2 * u;
-  const archAmp = getChunkMeta(idx).zone === 'lake_causeway' ? 2.4 : 0;
+  // HARDCORE bridge humps + thrilling Trackmania/Stelvio hill rollers!
+  const archAmp = meta.hasArch ? ARCH_CAMBER_AMP : meta.zone === 'lake_causeway' ? 11.0 : 0;
   const s = Math.sin(Math.PI * u);
   const c = Math.cos(Math.PI * u);
+  const rollerAmp = !meta.hasTunnel && meta.zone !== 'lake_causeway' && !meta.hasArch ? 38.0 : 0;
+  const s2 = Math.sin(2 * Math.PI * u);
+  const c2 = Math.cos(2 * Math.PI * u);
 
   const y =
     (2 * u3 - 3 * u2 + 1) * k1 +
     (u3 - 2 * u2 + u) * m1 +
     (-2 * u3 + 3 * u2) * k2 +
     (u3 - u2) * m2 +
-    archAmp * s * s;
+    archAmp * s * s +
+    rollerAmp * s * s * s2;
 
   const dyDu =
     (6 * u2 - 6 * u) * k1 +
     (3 * u2 - 4 * u + 1) * m1 +
     (-6 * u2 + 6 * u) * k2 +
     (3 * u2 - 2 * u) * m2 +
-    archAmp * 2 * Math.PI * s * c;
+    archAmp * 2 * Math.PI * s * c +
+    rollerAmp * (2 * Math.PI * s * c * s2 + 2 * Math.PI * s * s * c2);
 
   return { y, dyDz: -dyDu / CHUNK_LEN };
 }
@@ -558,11 +689,20 @@ export function getZoneWaterInfo(z) {
   const baseMinY = Math.min(boundaryKnotY(idx), boundaryKnotY(idx + 1));
 
   if (meta.zone === 'lake_causeway') {
-    // Constant horizontal water 5.2 m below causeway deck (deepened under steel arch span)
-    return { kind: 'lake_both', worldY: baseMinY - 5.2, innerLat: -76.0, outerLat: 76.0 };
+    const prevBridge = idx > 1 && getChunkMeta(idx - 1).zone === 'lake_causeway';
+    const nextBridge = getChunkMeta(idx + 1).zone === 'lake_causeway';
+    const startCut = prevBridge ? 0 : 105;
+    const endCut = nextBridge ? CHUNK_LEN : CHUNK_LEN - 105;
+    // Open ocean bridge stretches wider (-440..+440) with seamless continuity across joined bridge chunks!
+    if (local < startCut || local > endCut) {
+      return { kind: 'none', worldY: -999, innerLat: 0, outerLat: 0 };
+    }
+    const span = meta.isOceanBridge ? 440.0 : 360.0;
+    const clear = meta.isOceanBridge ? 8.5 : 5.5;
+    return { kind: 'lake_both', worldY: baseMinY - clear, innerLat: -span, outerLat: span, isOcean: Boolean(meta.isOceanBridge) };
   }
   if (meta.zone === 'alpine_valley') {
-    return { kind: 'lake_right', worldY: Math.min(roadElevationY(z), boundaryKnotY(idx)) - 4.2, innerLat: 16.5, outerLat: 84.0 };
+    return { kind: 'lake_right', worldY: Math.min(roadElevationY(z), boundaryKnotY(idx)) - 4.2, innerLat: 16.5, outerLat: 148.0 };
   }
   if (meta.zone === 'cliffside_drop') {
     // Winding mountain river flowing 53.8 m BELOW the high cliffside ledge right inside its carved channel!
@@ -571,9 +711,12 @@ export function getZoneWaterInfo(z) {
   }
   if (meta.zone === 'deep_gorge' && !meta.hasTunnel) {
     const center = 20 + Math.sin(z * 0.014) * 5;
-    const chasm = meta.hasArch && Math.abs(local - 240) < 68;
-    const drop = chasm ? 26 : 17.8;
-    return { kind: 'river', worldY: roadElevationY(z) - drop, innerLat: chasm ? -58 : center - 10, outerLat: chasm ? 58 : center + 10, center };
+    const chasm = meta.hasArch && Math.abs(local - ARCH_CENTER) < ARCH_SPAN_HALF + 28;
+    if (chasm) {
+      // River flows straight UNDER the 210m steel arch bridge from LEFT horizon (-360m) to RIGHT horizon (+360m)!
+      return { kind: 'river', worldY: roadElevationY(z) - 24, innerLat: -360.0, outerLat: 360.0, center: 0 };
+    }
+    return { kind: 'river', worldY: roadElevationY(z) - 17.8, innerLat: center - 10, outerLat: center + 10, center };
   }
   return { kind: 'none', worldY: -999, innerLat: 0, outerLat: 0 };
 }
@@ -586,10 +729,11 @@ export function getArchChasmFactor(z) {
   const local = shifted % CHUNK_LEN;
   const meta = getChunkMeta(idx);
   if (!meta.hasArch) return 0;
-  const d = Math.abs(local - 240);
-  if (d >= 72) return 0;
-  // Full deep chasm across |local - 240| < 48, smooth cliff abutment transition 48..72
-  return 1 - smoothstep(46, 72, d);
+  const d = Math.abs(local - ARCH_CENTER);
+  const outer = ARCH_SPAN_HALF + 24;
+  if (d >= outer) return 0;
+  // Full deep chasm across |local - ARCH_CENTER| < ARCH_SPAN_HALF - 10
+  return 1 - smoothstep(ARCH_SPAN_HALF - 12, outer, d);
 }
 
 export function getBiomeForDistance(distMeters) {
@@ -628,10 +772,11 @@ export function getZoneStateAt(z) {
 
 export function getZoneLabel(z) {
   const { primary, localDist } = getZoneStateAt(z);
-  if (primary.hasTunnel && localDist > 110 && localDist < CHUNK_LEN - 110) return 'TUNNEL';
+  const tSpan = getTunnelSpan(primary.idx);
+  if (tSpan.active && localDist > tSpan.start && localDist < tSpan.end) return 'TUNNEL';
   const map = {
     alpine_valley: 'VALLEY',
-    lake_causeway: 'CAUSEWAY',
+    lake_causeway: primary.isOceanBridge ? 'SEA BRIDGE' : 'CAUSEWAY',
     deep_gorge: 'GORGE',
     cliffside_drop: 'CLIFFSIDE',
     flower_meadow: 'MEADOW',
@@ -657,10 +802,18 @@ function sampleZoneHeight(zone, lateral, z, ridge, gully, spur, meta) {
   const d = absLat - (GUARDRAIL_X + 0.25);
 
   if (zone === 'lake_causeway') {
-    // Deep lake bed under both sides of the bridge, distant peaks rising beyond ±76m
-    if (d < 68) return -9.2 + Math.sin(d * 0.09) * 0.4;
-    const far = d - 68;
-    return -7.0 + smoothstep(0, 26, far) * 18 + Math.pow(Math.min(1, far / 130), 1.3) * (48 + ridge * 92);
+    // Seamless open ocean/lake crossing (joined chunks skip mid-sea embankments!)
+    const dist = -z;
+    const cIdx = dist < 140 ? 0 : Math.floor((dist - 140) / CHUNK_LEN) + 1;
+    const local = dist < 140 ? 0 : (dist - 140) % CHUNK_LEN;
+    const prevBridge = cIdx > 1 && getChunkMeta(cIdx - 1).zone === 'lake_causeway';
+    const nextBridge = cIdx > 0 && getChunkMeta(cIdx + 1).zone === 'lake_causeway';
+    const startRamp = prevBridge ? 1.0 : smoothstep(70, 125, local);
+    const endRamp = nextBridge ? 1.0 : 1 - smoothstep(CHUNK_LEN - 125, CHUNK_LEN - 70, local);
+    const inWater = startRamp * endRamp;
+    const bankY = smoothstep(0, 28, d) * (1.0 + ridge * 3.5);
+    const waterBedY = -14.0 + Math.sin(d * 0.04) * 0.5;
+    return bankY + (waterBedY - bankY) * inWater;
   }
 
   if (zone === 'deep_gorge') {
@@ -669,18 +822,21 @@ function sampleZoneHeight(zone, lateral, z, ridge, gully, spur, meta) {
       const flank = smoothstep(0.5, 16, d);
       return flank * (18 + ridge * 28) + Math.pow(Math.min(1, d / 95), 1.2) * (48 + ridge * 92);
     }
-    // Asymmetric real gorge (Taroko / Verdon): towering cliff on left, river canyon bench on right -> towering wall
+    // Asymmetric multi-tiered gorge (Taroko / Verdon): stepped rocky cliff wall + talus bench + river + opposite towering wall!
     if (lateral < 0) {
-      const sheer = smoothstep(1.5, 10.5, d);
-      const wall = sheer * (34 + ridge * 26 + gully * 6);
-      const upper = Math.pow(Math.min(1, d / 90), 1.15) * (48 + ridge * 96 + spur * 34);
-      return wall + upper - 0.1;
+      const bench = smoothstep(0.6, 5.5, d) * (5.5 + ridge * 3.5);
+      const sheer = smoothstep(5.5, 16.0, d) * (38 + ridge * 32 + gully * 8);
+      const upper = Math.pow(Math.min(1, Math.max(0, d - 12) / 85), 1.15) * (54 + ridge * 105 + spur * 38);
+      return bench + sheer + upper - 0.1;
     }
-    // Right side drops into roaring canyon river (-18..-22m) then soars back up into opposite canyon cliff!
+    // Right side: rocky talus ledge -> drops into roaring canyon river -> multi-tier towering opposite canyon wall!
     if (d < 4.5) return -0.5 - (d / 4.5) * 14.5;
-    if (d < 22) return -19.5 + Math.sin((d - 12) * 0.25) * 1.6 + ridge * 1.5;
-    const opp = d - 22;
-    return -18.5 + smoothstep(0, 14, opp) * 52 + Math.pow(Math.min(1, opp / 95), 1.18) * (48 + ridge * 92);
+    if (d < 24) return -19.5 + Math.sin((d - 12) * 0.28) * 1.8 + ridge * 1.8;
+    const opp = d - 24;
+    const oppBench = smoothstep(0, 12, opp) * (18 + ridge * 8);
+    const oppWall = smoothstep(10, 26, opp) * (44 + ridge * 26);
+    const oppPeak = Math.pow(Math.min(1, opp / 92), 1.18) * (52 + ridge * 98 + spur * 34);
+    return -18.5 + oppBench + oppWall + oppPeak;
   }
 
   if (zone === 'cliffside_drop') {
@@ -716,17 +872,17 @@ function sampleZoneHeight(zone, lateral, z, ridge, gully, spur, meta) {
   }
 
   if (zone === 'flower_meadow') {
-    // Gentle rolling terraced hillsides sweeping across Valensole / Furano / Luoping vistas
-    const roll = smoothstep(0, 18, d) * (2.5 + ridge * 12.0 + gully * 4.5);
-    const far = Math.max(0, d - 58);
-    return roll + Math.pow(Math.min(1, far / 145), 1.4) * (36 + ridge * 82) - 0.1;
+    // TRUE wide open plains / valley meadow: flat-to-gently-rolling out to ±165m, soft distant foothills only!
+    const roll = smoothstep(0, 22, d) * (0.8 + ridge * 4.8 + gully * 2.2);
+    const far = Math.max(0, d - 140);
+    return roll + Math.pow(Math.min(1, far / 165), 1.6) * (18 + ridge * 38) - 0.1;
   }
 
   if (zone === 'canopy_avenue') {
-    // Soft low wooded banks hugging both sides of the highway
-    const bank = smoothstep(0, 14, d) * (2.4 + ridge * 7.2);
-    const far = Math.max(0, d - 42);
-    return bank + Math.pow(Math.min(1, far / 150), 1.4) * (32 + ridge * 74) - 0.1;
+    // TRUE dense woodland floor: soft mossy rolling forest banks (NO snow peaks, NO bare rock cliffs!)
+    const bank = smoothstep(0, 18, d) * (1.6 + ridge * 6.5 + gully * 2.0);
+    const far = Math.max(0, d - 95);
+    return bank + Math.pow(Math.min(1, far / 165), 1.5) * (20 + ridge * 42) - 0.1;
   }
 
   // Default: alpine_valley (left mountain wall + right lake basin -> far snowy peaks)
@@ -765,13 +921,12 @@ export function sampleTerrainOffsetY(lateral, z) {
     y = y1 + (y2 - y1) * blend;
   }
 
-  // Carve a genuine deep canyon/river chasm directly beneath Steel Arch Bridges!
+  // Carve a true continuous cross-valley RIVER CHASM running LEFT (-∞) <-> RIGHT (+∞) beneath Steel Arch Bridges!
+  // NO mountains closing off either side of the river!
   const chasm = getArchChasmFactor(z);
-  if (chasm > 0.001 && absLat < 96) {
-    const latFade = 1 - smoothstep(66, 96, absLat);
-    const k = chasm * latFade;
-    const chasmFloor = -34.0 + Math.sin(lateral * 0.08) * 1.4;
-    y = y + (chasmFloor - y) * k;
+  if (chasm > 0.001) {
+    const chasmFloor = -34.0 + Math.sin(lateral * 0.04) * 1.2;
+    y = y + (chasmFloor - y) * chasm;
   }
   return y;
 }

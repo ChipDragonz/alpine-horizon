@@ -52,22 +52,17 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
     spotLights.push(spot);
   }
 
-  // Subtle rear red LED brake glow lights (illuminate rear diffuser at night/braking)
-  const tailGlowMat = new THREE.MeshBasicMaterial({
-    color: 0xff2222,
-    transparent: true,
-    opacity: 0.85,
+  // Glow the real 3D Ferrari 458 taillight lenses (zero misaligned flat red circle stickers!)
+  const realTaillightMat = new THREE.MeshStandardMaterial({
+    color: 0xcc1118,
+    emissive: 0xff1a1a,
+    emissiveIntensity: 1.2,
+    roughness: 0.14,
+    metalness: 0.2,
   });
-  const tailGlows = [];
-  for (const side of [-1, 1]) {
-    const glow = new THREE.Mesh(new THREE.CircleGeometry(0.1, 14), tailGlowMat);
-    glow.position.set(side * 0.67, 0.77, 2.22);
-    bodyRoot.add(glow);
-    tailGlows.push(glow);
-  }
 
   const brakeLight = new THREE.PointLight(0xff2820, 0.8, 5.5, 1.8);
-  brakeLight.position.set(0, 0.75, 2.65);
+  brakeLight.position.set(0, 0.84, 2.55);
   bodyRoot.add(brakeLight);
 
   // Dual-layer animated Nitro flame cones positioned behind center triple exhausts
@@ -210,6 +205,9 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
       const glassObj = carModel.getObjectByName('glass');
       if (glassObj) glassObj.material = glassMaterial;
 
+      const tailObj = carModel.getObjectByName('lights_red');
+      if (tailObj) tailObj.material = realTaillightMat;
+
       // Enable shadows cleanly on primary silhouette meshes
       carModel.traverse((child) => {
         if (child.isMesh) {
@@ -285,6 +283,8 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
 
   function setDriverHeadVisible(visible) {
     driverHead.visible = visible;
+    // Clear windshield completely inside Cockpit view so the road ahead is 100% unobstructed!
+    glassMaterial.opacity = visible ? 0.52 : 0.08;
   }
 
   function updateVisuals({
@@ -292,6 +292,7 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
     steerAngle = 0,
     braking = false,
     nitroActive = false,
+    nitroHoldTime = 0,
     headlightsOn = true,
     pitch = 0,
     roll = 0,
@@ -330,15 +331,11 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
     headGlow += (hlTarget - headGlow) * Math.min(1, safeDt * 10);
     for (const s of spotLights) s.intensity = headGlow * 105;
 
-    // Brake & taillight illumination (softly lights rear diffuser at night!)
+    // Brake & taillight illumination (glows the real 3D Ferrari taillight lenses!)
     const brakeTarget = braking ? 1 : 0;
     brakeGlow += (brakeTarget - brakeGlow) * Math.min(1, safeDt * 18);
-    tailGlowMat.opacity = 0.3 + headGlow * 0.38 + brakeGlow * 0.55;
+    realTaillightMat.emissiveIntensity = 0.45 + headGlow * 1.15 + brakeGlow * 4.2;
     brakeLight.intensity = 0.55 + headGlow * 0.9 + brakeGlow * 4.5;
-    for (const g of tailGlows) {
-      const s = 0.9 + brakeGlow * 0.55;
-      g.scale.set(s, s, 1);
-    }
 
     // Nitro exhaust flames
     const nitroTarget = nitroActive ? 1 : 0;
@@ -350,8 +347,9 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
       f.inner.visible = showFlames;
       if (!showFlames) continue;
       const phase = elapsed * 60 + i * 1.9;
-      const len = nitroBlend * (0.8 + 0.42 * Math.abs(Math.sin(phase)));
-      const rad = 0.85 + 0.25 * Math.cos(phase * 2.1);
+      const boostScale = 1.0 + Math.min(2.0, nitroHoldTime * 0.35);
+      const len = nitroBlend * boostScale * (0.8 + 0.42 * Math.abs(Math.sin(phase)));
+      const rad = (0.85 + 0.25 * Math.cos(phase * 2.1)) * (1.0 + Math.min(0.5, nitroHoldTime * 0.1));
       f.outer.scale.set(rad, rad, len * 1.15);
       f.inner.scale.set(rad * 0.9, rad * 0.9, len);
     }

@@ -37,7 +37,12 @@ export class CarPhysics {
     this.driftIntensity = 0;
     this.steerAngle = 0;
     this.nitro = 100;
+    this.nitroHoldTime = 0;
     this.distance = 0;
+    this.maxSpeedKmh = 0;
+    this.driveTime = 0;
+    this.driftRunTime = 0;
+    this.maxDriftTime = 0;
     this.pitch = 0;
     this.roll = 0;
     this.braking = false;
@@ -121,38 +126,50 @@ export class CarPhysics {
     let vFwd = this.vx * fx + this.vz * fz;
     let vLat = this.vx * rx + this.vz * rz;
 
-    const useNitro = Boolean(input.nitro && this.nitro > 3 && input.gas);
+    // Smooth hold-to-ramp Nitro capped at 360 km/h (100 m/s) — NO instant snap-back when releasing!
+    const useNitro = Boolean(input.nitro && input.gas);
     this.nitroActive = useNitro;
-
+    this.nitro = 100;
     if (useNitro) {
-      this.nitro = Math.max(0, this.nitro - PHYSICS.nitroDrain * dt);
+      this.nitroHoldTime = Math.min(6.0, this.nitroHoldTime + dt);
     } else {
-      this.nitro = Math.min(100, this.nitro + PHYSICS.nitroRegen * dt);
+      this.nitroHoldTime = Math.max(0, this.nitroHoldTime - dt * 2.8);
     }
 
     const driftHeld = Boolean(input.drift && vFwd > DRIFT_MIN_SPEED);
     this.braking = Boolean(input.brake || input.drift);
 
-    const maxSpd = useNitro ? PHYSICS.nitroMaxSpeed : PHYSICS.maxSpeed;
     const slopeY = roadSlopeY(this.z);
-    const hillAccel = slopeY * 9.8 * 0.38;
+    // HARDCORE tangible hill gravity: steep climbs pull hard, plunges slingshot you down!
+    const hillAccel = slopeY * 9.8 * 1.45;
 
-    // Longitudinal acceleration / braking / realistic drift tire-scrub slowdown
+    // Longitudinal acceleration / smooth overspeed bleed / progressive braking
     if (input.gas) {
-      const accelVal = useNitro ? PHYSICS.nitroAccel : driftHeld ? PHYSICS.accel * 0.45 : PHYSICS.accel;
-      vFwd += (accelVal + hillAccel) * dt;
+      if (useNitro) {
+        const rampFactor = 1.0 + Math.min(1.4, this.nitroHoldTime * 0.35);
+        vFwd += (PHYSICS.nitroAccel * rampFactor + hillAccel) * dt;
+      } else if (vFwd > PHYSICS.maxSpeed) {
+        // Releasing Nitro smoothly bleeds speed back down to cruising maxSpeed (never snaps instantly!)
+        const bleed = (10.5 + (vFwd - PHYSICS.maxSpeed) * 0.55) * dt;
+        vFwd = Math.max(PHYSICS.maxSpeed, vFwd - bleed + hillAccel * dt * 0.4);
+      } else {
+        const accelVal = driftHeld ? PHYSICS.accel * 0.45 : PHYSICS.accel;
+        vFwd += (accelVal + hillAccel) * dt;
+        if (vFwd > PHYSICS.maxSpeed) vFwd = PHYSICS.maxSpeed;
+      }
     } else if (input.brake) {
       if (vFwd > 0.6) {
-        vFwd -= PHYSICS.brakeDecel * dt;
+        vFwd -= (PHYSICS.brakeDecel + Math.max(0, vFwd - PHYSICS.maxSpeed) * 0.6) * dt;
       } else {
         vFwd -= PHYSICS.accel * 0.62 * dt;
       }
     } else {
+      // Smooth realistic coasting deceleration from any speed (including 360 km/h nitro!)
       const sign = Math.sign(vFwd);
       const mag = Math.abs(vFwd);
       const coastScale = driftHeld ? 0.85 : 1.0;
       const drop = (PHYSICS.coastDrag * coastScale + mag * mag * PHYSICS.aeroDrag) * dt;
-      vFwd = mag <= drop ? 0 : sign * (mag - drop);
+      vFwd = mag <= drop ? 0 : sign * (mag - drop) + hillAccel * dt * (vFwd >= 0 ? 1 : -1);
     }
 
     // Natural sideways rubber scrub slows the car cleanly during a drift so you don't fly into walls!
@@ -161,7 +178,7 @@ export class CarPhysics {
       vFwd = Math.max(8, vFwd - scrub);
     }
 
-    vFwd = clamp(vFwd, PHYSICS.reverseMax, maxSpd);
+    vFwd = clamp(vFwd, PHYSICS.reverseMax, PHYSICS.nitroMaxSpeed);
 
     // Front wheel steering response
     const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
@@ -274,8 +291,17 @@ export class CarPhysics {
 
     const groundSpeed = Math.hypot(this.vx, this.vz);
     this.distance += groundSpeed * dt;
+    this.driveTime += dt;
+    const kmhNow = this.getSpeedKmh();
+    if (kmhNow > this.maxSpeedKmh) this.maxSpeedKmh = kmhNow;
+    if (this.drifting) {
+      this.driftRunTime += dt;
+      if (this.driftRunTime > this.maxDriftTime) this.maxDriftTime = this.driftRunTime;
+    } else {
+      this.driftRunTime = 0;
+    }
 
-    // 1000 km victory condition
+    // 10 km victory condition
     if (this.distance >= GOAL_DISTANCE_METERS) {
       this.distance = GOAL_DISTANCE_METERS;
       this.finished = true;

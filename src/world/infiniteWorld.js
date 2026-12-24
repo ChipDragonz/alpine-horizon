@@ -15,6 +15,12 @@ import {
   getZoneWaterInfo,
   getArchChasmFactor,
   CHUNK_LEN,
+  TUNNEL_START,
+  TUNNEL_END,
+  ARCH_CENTER,
+  ARCH_SPAN_HALF,
+  ARCH_CAMBER_AMP,
+  getTunnelSpan,
   getChunkMeta,
 } from '../core/config.js';
 import {
@@ -401,6 +407,7 @@ export class InfiniteWorld {
       uSunGlow: { value: new THREE.Color(0xffe8ba) },
       uSunDir: { value: new THREE.Vector3(0.38, 0.62, -0.68).normalize() },
       uStarStrength: { value: 0.0 },
+      uAuroraStrength: { value: 0.0 },
       uCloudColor: { value: new THREE.Color(0xffffff) },
       uCloudOpacity: { value: 0.5 },
       uIsNight: { value: 0.0 },
@@ -428,6 +435,7 @@ export class InfiniteWorld {
         uniform vec3 uSunGlow;
         uniform vec3 uSunDir;
         uniform float uStarStrength;
+        uniform float uAuroraStrength;
         uniform vec3 uCloudColor;
         uniform float uCloudOpacity;
         uniform float uIsNight;
@@ -519,22 +527,41 @@ export class InfiniteWorld {
           // Crisp horizon golden/mist band
           sky = mix(sky, uHorizon * 1.05, pow(max(1.0 - up, 0.0001), 7.5) * 0.48 * step(-0.08, h));
 
-          // Sun disc or crescent moon
+          // Distinct realistic visual scale: blazing larger Sun (0.056 + wide corona) vs delicate smaller Moon (0.025)!
+          float sunVis = 1.0 - smoothstep(0.08, 0.72, uIsNight);
+          float moonVis = smoothstep(0.28, 0.92, uIsNight);
           float sunAngle = acos(clamp(dot(dir, sDir), -1.0, 1.0));
-          if (uIsNight < 0.5) {
-            float disc = smoothstep(0.044, 0.032, sunAngle);
-            float corona = smoothstep(0.20, 0.02, sunAngle) * 0.35;
-            sky += uSunColor * (disc * 2.2 + corona);
-          } else {
-            // Crescent moon using offset shadow sphere
-            float moonMask = smoothstep(0.040, 0.033, sunAngle);
-            vec3 sideRef = abs(sDir.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : normalize(cross(sDir, vec3(0.0, 1.0, 0.0)));
-            vec3 cutDir = normalize(sDir + sideRef * 0.017 + vec3(0.0, 0.012, 0.0));
+          if (sunVis > 0.005) {
+            float disc = smoothstep(0.056, 0.044, sunAngle);
+            float corona = smoothstep(0.28, 0.03, sunAngle) * 0.42;
+            sky += uSunColor * (disc * 2.4 + corona) * sunVis;
+          }
+          if (moonVis > 0.005) {
+            vec3 mDir = normalize(vec3(-sDir.x * 0.85, max(0.22, sDir.y), sDir.z));
+            float mAngle = acos(clamp(dot(dir, mDir), -1.0, 1.0));
+            float moonMask = smoothstep(0.026, 0.020, mAngle);
+            vec3 sideRef = abs(mDir.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : normalize(cross(mDir, vec3(0.0, 1.0, 0.0)));
+            vec3 cutDir = normalize(mDir + sideRef * 0.011 + vec3(0.0, 0.007, 0.0));
             float cutAngle = acos(clamp(dot(dir, cutDir), -1.0, 1.0));
-            float shadow = smoothstep(0.032, 0.039, cutAngle);
-            float moonGlow = pow(mu, 24.0) * 0.28 + smoothstep(0.14, 0.02, sunAngle) * 0.22;
-            sky += uSunGlow * moonGlow;
-            sky += uSunColor * moonMask * shadow * 1.45;
+            float shadow = smoothstep(0.019, 0.025, cutAngle);
+            float mMu = max(dot(dir, mDir), 0.0001);
+            float moonGlow = pow(mMu, 36.0) * 0.22 + smoothstep(0.09, 0.01, mAngle) * 0.16;
+            sky += vec3(0.62, 0.76, 1.0) * moonGlow * moonVis;
+            sky += vec3(0.95, 0.98, 1.0) * moonMask * shadow * 1.55 * moonVis;
+          }
+
+          // Animated shimmering Aurora Borealis (emerald-teal -> violet-magenta ribbons!)
+          if (uAuroraStrength > 0.005 && h > 0.06) {
+            vec2 aUV = dir.xz / (h + 0.28);
+            float wave1 = sin(aUV.x * 2.4 + uTime * 0.18 + sin(aUV.y * 1.8 - uTime * 0.12) * 1.5);
+            float wave2 = sin(aUV.x * 4.1 - uTime * 0.22 + cos(aUV.y * 2.6 + uTime * 0.15) * 1.2);
+            float ribbon1 = exp(-abs(wave1) * 5.2) * smoothstep(0.08, 0.30, h) * (1.0 - smoothstep(0.55, 0.92, h));
+            float ribbon2 = exp(-abs(wave2) * 6.5) * smoothstep(0.14, 0.38, h) * (1.0 - smoothstep(0.62, 0.95, h));
+            float curtains = 0.62 + 0.38 * sin(aUV.x * 16.0 + uTime * 0.75);
+            vec3 green = vec3(0.10, 0.95, 0.62);
+            vec3 violet = vec3(0.58, 0.24, 0.98);
+            vec3 aurColor = mix(green, violet, smoothstep(0.22, 0.62, h));
+            sky += aurColor * (ribbon1 * 0.85 + ribbon2 * 0.55) * curtains * uAuroraStrength;
           }
 
           // Twinkling starfield
@@ -560,7 +587,7 @@ export class InfiniteWorld {
       `,
     });
 
-    const skyGeo = new THREE.SphereGeometry(900, 40, 24);
+    const skyGeo = new THREE.SphereGeometry(1200, 40, 24);
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.skyDome.name = 'SkyDome';
     this.skyDome.frustumCulled = false;
@@ -571,7 +598,7 @@ export class InfiniteWorld {
   // Distant circular alpine mountain silhouette ring (128-seg craggy ridged peaks)
   _buildHorizonRing() {
     const radialSegs = 128;
-    const radius = 560;
+    const radius = 780;
     const positions = new Float32Array((radialSegs + 1) * 2 * 3);
     const colors = new Float32Array((radialSegs + 1) * 2 * 3);
     const indices = [];
@@ -635,16 +662,18 @@ export class InfiniteWorld {
     const count = posAttr.count;
     for (let i = 0; i < count; i++) {
       const y = posAttr.getY(i);
-      if (y > 20) {
-        const snowMix = smoothstep(75 + b.snowShift * 0.6, 138 + b.snowShift * 0.6, y);
+      if (y > 18) {
+        // Rich dark stone/slate mountains with subtle frost ONLY on the very tallest peaks (never all white!)
+        const snowMix = smoothstep(148 + b.snowShift * 0.6, 188 + b.snowShift * 0.6, y) * 0.72;
+        const altShade = 0.72 + Math.min(0.42, (y - 18) / 220);
         colAttr.setXYZ(
           i,
-          lerp(b.rock[0] * 1.05, b.snow[0], snowMix),
-          lerp(b.rock[1] * 1.05, b.snow[1], snowMix),
-          lerp(b.rock[2] * 1.12, b.snow[2], snowMix)
+          lerp(b.rock[0] * altShade, b.snow[0], snowMix),
+          lerp(b.rock[1] * altShade, b.snow[1], snowMix),
+          lerp(b.rock[2] * altShade * 1.05, b.snow[2], snowMix)
         );
       } else {
-        colAttr.setXYZ(i, b.grass[0] * 0.72, b.grass[1] * 0.74, b.grass[2] * 0.80);
+        colAttr.setXYZ(i, b.grass[0] * 0.78, b.grass[1] * 0.80, b.grass[2] * 0.82);
       }
     }
     colAttr.needsUpdate = true;
@@ -741,14 +770,14 @@ export class InfiniteWorld {
     });
 
     this.lakeMat = new THREE.MeshStandardMaterial({
-      color: 0x195c8c,
+      color: 0x1091db,
       bumpMap: this.waterBumpTex || null,
-      bumpScale: 0.32,
-      roughness: 0.17,
-      metalness: 0.44,
-      envMapIntensity: 1.35,
+      bumpScale: 0.36,
+      roughness: 0.14,
+      metalness: 0.32,
+      envMapIntensity: 1.45,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.92,
       side: THREE.DoubleSide,
     });
 
@@ -1223,9 +1252,11 @@ export class InfiniteWorld {
     tunnelShellGeo.scale(1.0, 0.78, 1.0);
     const tunnelShellMat = this._trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x2c3037,
+        color: 0x1a1c22,
+        emissive: 0x261a10, // Warm subtle reflected glow from sodium ceiling lights visible from OUTSIDE portal!
+        emissiveIntensity: 0.65,
         roughness: 0.92,
-        metalness: 0.06,
+        metalness: 0.08,
         side: THREE.DoubleSide,
       })
     );
@@ -1263,11 +1294,13 @@ export class InfiniteWorld {
     overGeo.computeVertexNormals();
     const overMat = this._trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x525760,
+        color: 0x5c616a,
         map: this.terrainDetailTex || null,
-        roughness: 0.96,
+        bumpMap: this.terrainDetailTex || null,
+        bumpScale: 0.6,
+        roughness: 0.94,
         metalness: 0.02,
-        flatShading: true,
+        flatShading: false,
       })
     );
     this.tunnelOverburden = new THREE.InstancedMesh(overGeo, overMat, this.tunnelCount);
@@ -1303,13 +1336,26 @@ export class InfiniteWorld {
     this.dynamicGroup.add(this.tunnelPortals);
     this._tunnelPortalSlots = new Array(this.tunnelPortalCount).fill(null);
 
+    // Dark fog-colored end-cap placed at far edge of rendered tunnel ribbon ONLY when real exit is still far (> ~400m)
+    // Completely prevents skyDome (fog: false) from shining a fake blue exit semicircle mid-tunnel!
+    const plugGeo = this._trackDisposable(new THREE.PlaneGeometry(46, 30));
+    this.tunnelDarkPlugMat = this._trackDisposable(
+      new THREE.MeshBasicMaterial({ color: 0x05070c, fog: false, side: THREE.DoubleSide })
+    );
+    this.tunnelDarkPlug = new THREE.Mesh(plugGeo, this.tunnelDarkPlugMat);
+    this.tunnelDarkPlug.name = 'TunnelDarkPlug';
+    this.tunnelDarkPlug.frustumCulled = false;
+    this.tunnelDarkPlug.visible = false;
+    this.dynamicGroup.add(this.tunnelDarkPlug);
+
     const tunnelLightGeo = this._trackDisposable(new THREE.BoxGeometry(2.2, 0.16, 4.2));
     const tunnelLightMat = this._trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0xffe4c4,
-        emissive: 0xffb86b,
-        emissiveIntensity: 2.5,
-        roughness: 0.25,
+        color: 0xfff4de,
+        emissive: 0xffb347,
+        emissiveIntensity: 5.2,
+        roughness: 0.15,
+        fog: true, // Softly fade distant runway lights into dark depth so clipped ribbon end NEVER shows!
       })
     );
     this.tunnelLights = new THREE.InstancedMesh(tunnelLightGeo, tunnelLightMat, this.tunnelCount);
@@ -1340,9 +1386,11 @@ export class InfiniteWorld {
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.terrainDetailTex || null,
-        roughness: 0.96,
+        bumpMap: this.terrainDetailTex || null,
+        bumpScale: 0.75,
+        roughness: 0.94,
         metalness: 0.02,
-        flatShading: true,
+        flatShading: false,
       })
     );
     this.cliffWalls = new THREE.InstancedMesh(cliffGeo, cliffMat, this.cliffPairs * 2);
@@ -1353,61 +1401,72 @@ export class InfiniteWorld {
     this.dynamicGroup.add(this.cliffWalls);
     this._cliffSlots = new Array(this.cliffPairs).fill(null);
 
-    // 12. Monumental 110m Steel Arch Bridge (#5 hasArch) + Concrete Abutments over carved chasm!
+    // 12. Monumental 210m Curved Steel Arch Bridge (#5 hasArch) — ZERO road protrusion!
     this.archCount = 6;
-    const archSpanHalf = 55;
-    const archLat = GUARDRAIL_X + 1.25; // ±10.2m
-    const archHeight = 25.0; // f/L = 25/110 ≈ 1:4.4 real-world proportion
-    const archSegs = 22;
+    const archSpanHalf = ARCH_SPAN_HALF; // 105m -> 210m total span!
+    const archLat = GUARDRAIL_X + 1.45;  // ±10.4m cleanly outside shoulder
+    const archHeight = 42.0;             // f/L = 42/210 = 1:5.0 elegant arch proportion
+    const archSegs = 32;
+    // EXACT mathematical match to ARCH_CAMBER_AMP road curve + safe -0.55m clearance so bridge NEVER pokes through road!
+    const deckCamberDrop = (u) => ARCH_CAMBER_AMP * Math.pow(Math.sin(Math.PI * u * (ARCH_SPAN_HALF / CHUNK_LEN)), 2);
     const archParts = [];
     const whiteParts = [];
     const concreteParts = [];
     for (const side of [-1, 1]) {
       const rx = side * archLat;
-      // Longitudinal steel tie-girder running full span
-      const tie = new THREE.BoxGeometry(0.95, 2.0, archSpanHalf * 2 + 4);
-      tie.translate(rx, -0.95, 0);
-      archParts.push(tie);
-
       for (let s = 0; s < archSegs; s++) {
         const u0 = (s / archSegs) * 2 - 1;
         const u1 = ((s + 1) / archSegs) * 2 - 1;
         const z0 = u0 * archSpanHalf;
         const z1 = u1 * archSpanHalf;
-        const y0 = archHeight * (1 - u0 * u0);
-        const y1 = archHeight * (1 - u1 * u1);
+        const d0 = deckCamberDrop(u0);
+        const d1 = deckCamberDrop(u1);
         const dz = z1 - z0;
+
+        // Curved longitudinal steel tie-girder strictly BELOW road surface (top <= -0.55m!)
+        const ty0 = -1.45 - d0;
+        const ty1 = -1.45 - d1;
+        const tdy = ty1 - ty0;
+        const tie = new THREE.BoxGeometry(0.95, 1.80, Math.hypot(dz, tdy) + 0.15);
+        tie.rotateX(-Math.atan2(tdy, dz));
+        tie.translate(rx, (ty0 + ty1) * 0.5, (z0 + z1) * 0.5);
+        archParts.push(tie);
+
+        // Sweeping parabolic crimson arch rib
+        const y0 = archHeight * (1 - u0 * u0) - d0;
+        const y1 = archHeight * (1 - u1 * u1) - d1;
         const dy = y1 - y0;
         const segLen = Math.hypot(dz, dy);
-        const rib = new THREE.BoxGeometry(0.92, 1.28, segLen + 0.25);
+        const rib = new THREE.BoxGeometry(1.05, 1.45, segLen + 0.3);
         rib.rotateX(-Math.atan2(dy, dz));
         rib.translate(rx, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
         archParts.push(rib);
 
-        // Vertical steel hangers every ~10m
-        if (s > 0 && s < archSegs && s % 2 === 0 && y0 > 3.0) {
-          const hanger = new THREE.CylinderGeometry(0.20, 0.20, y0 + 0.8, 6);
-          hanger.translate(rx, y0 * 0.5, z0);
+        // Vertical steel hangers every ~13m
+        if (s > 0 && s < archSegs && s % 2 === 0 && y0 + d0 > 3.5) {
+          const hLen = y0 - (-0.65 - d0);
+          const hanger = new THREE.CylinderGeometry(0.22, 0.22, hLen, 6);
+          hanger.translate(rx, (-0.65 - d0) + hLen * 0.5, z0);
           whiteParts.push(hanger);
         }
       }
     }
-    // Overhead cross-bracing struts + X-bracing diagonals (keep clear ≥7.5m headroom!)
-    const braceUs = [-0.66, -0.44, -0.22, 0, 0.22, 0.44, 0.66];
+    // Overhead cross-bracing struts + X-bracing diagonals (≥8m clear headroom!)
+    const braceUs = [-0.72, -0.54, -0.36, -0.18, 0, 0.18, 0.36, 0.54, 0.72];
     for (let bi = 0; bi < braceUs.length; bi++) {
       const u = braceUs[bi];
       const bz = u * archSpanHalf;
-      const by = archHeight * (1 - u * u);
-      const strut = new THREE.BoxGeometry(archLat * 2 + 0.6, 0.65, 0.65);
+      const by = archHeight * (1 - u * u) - deckCamberDrop(u);
+      const strut = new THREE.BoxGeometry(archLat * 2 + 0.6, 0.7, 0.7);
       strut.translate(0, by, bz);
       whiteParts.push(strut);
       if (bi < braceUs.length - 1) {
         const uN = braceUs[bi + 1];
         const nz = uN * archSpanHalf;
-        const ny = archHeight * (1 - uN * uN);
+        const ny = archHeight * (1 - uN * uN) - deckCamberDrop(uN);
         const dLen = Math.hypot(archLat * 2, ny - by, nz - bz);
         for (const xs of [-1, 1]) {
-          const diag = new THREE.BoxGeometry(0.28, 0.28, dLen);
+          const diag = new THREE.BoxGeometry(0.30, 0.30, dLen);
           diag.rotateY(xs * Math.atan2(archLat * 2, nz - bz));
           diag.rotateX(-Math.atan2(ny - by, Math.hypot(archLat * 2, nz - bz)));
           diag.translate(0, (by + ny) * 0.5, (bz + nz) * 0.5);
@@ -1415,10 +1474,10 @@ export class InfiniteWorld {
         }
       }
     }
-    // Massive concrete thrust-block abutments anchored into both chasm banks
+    // Concrete thrust-block abutments strictly BELOW road deck (top <= -0.65m - drop, ZERO road protrusion!)
     for (const end of [-1, 1]) {
-      const abut = new THREE.BoxGeometry(26.0, 38.0, 14.0);
-      abut.translate(0, -18.5, end * (archSpanHalf + 6.0));
+      const abut = new THREE.BoxGeometry(28.0, 38.0, 18.0);
+      abut.translate(0, -19.65 - deckCamberDrop(1.0), end * (archSpanHalf + 6.5));
       concreteParts.push(abut);
     }
     const colorizeGeo = (geo, hex) => {
@@ -1576,15 +1635,15 @@ export class InfiniteWorld {
     this.dynamicGroup.add(this.canopyShadows);
     this._canopySlots = new Array(this.canopyPairs).fill(null);
 
-    // 16. Flower Meadow (#7): crisp parallel lavender/rapeseed furrow strips + dry stone walls + farm barns
-    this.flowerSpacing = 18;
+    // 16. Flower Meadow (#7): soft wide natural wildflower beds (NO sticking-out blue/yellow rods!)
+    this.flowerSpacing = 22;
     this.flowerPairs = Math.ceil(this.totalSpan / this.flowerSpacing) + 4;
-    const fRowGeo = this._trackDisposable(new THREE.BoxGeometry(26.0, 0.42, 2.1));
+    const fRowGeo = this._trackDisposable(new THREE.BoxGeometry(18.0, 0.14, 18.0));
     const fRowMat = this._trackDisposable(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 })
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0 })
     );
     this.flowerRows = new THREE.InstancedMesh(fRowGeo, fRowMat, this.flowerPairs * 2);
-    this.flowerRows.name = 'FlowerFurrowRows';
+    this.flowerRows.name = 'FlowerMeadowBeds';
     this.flowerRows.frustumCulled = false;
     this.flowerRows.receiveShadow = true;
     this.dynamicGroup.add(this.flowerRows);
@@ -1600,17 +1659,87 @@ export class InfiniteWorld {
     this.dynamicGroup.add(this.flowerWalls);
     this._flowerSlots = new Array(this.flowerPairs).fill(null);
 
-    const bBody = new THREE.BoxGeometry(9.0, 5.4, 12.0);
-    bBody.translate(0, 2.7, 0);
-    const bRoof = new THREE.ConeGeometry(7.8, 3.6, 4);
-    bRoof.rotateY(Math.PI * 0.25);
-    bRoof.scale(1.0, 1.0, 1.32);
-    bRoof.translate(0, 7.2, 0);
-    const allBarn = [
-      colorizeGeo(bBody, 0xe8dfd1),
-      colorizeGeo(bRoof, 0xb85334),
+    // Detailed European Alpine Farmhouse / Bastide (stone base, stucco walls, gabled tile roof, chimney, shuttered windows, door & porch!)
+    const hFound = new THREE.BoxGeometry(10.6, 1.3, 13.6);
+    hFound.translate(0, 0.4, 0);
+    const hWalls = new THREE.BoxGeometry(9.6, 5.2, 12.6);
+    hWalls.translate(0, 3.6, 0);
+    // Overhanging pitched gabled roof (2 angled terracotta slopes + wooden ridge beam)
+    const roofSlopeL = new THREE.BoxGeometry(6.4, 0.42, 14.2);
+    roofSlopeL.rotateZ(0.48);
+    roofSlopeL.translate(-2.7, 7.6, 0);
+    const roofSlopeR = new THREE.BoxGeometry(6.4, 0.42, 14.2);
+    roofSlopeR.rotateZ(-0.48);
+    roofSlopeR.translate(2.7, 7.6, 0);
+    const ridgeBeam = new THREE.BoxGeometry(0.42, 0.45, 14.4);
+    ridgeBeam.translate(0, 9.0, 0);
+    // Triangular gable attic infill walls
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-4.8, 0);
+    gableShape.lineTo(4.8, 0);
+    gableShape.lineTo(0, 2.75);
+    gableShape.closePath();
+    const gableF = new THREE.ExtrudeGeometry(gableShape, { depth: 0.5, bevelEnabled: false });
+    gableF.translate(0, 6.2, 5.8);
+    const gableB = new THREE.ExtrudeGeometry(gableShape, { depth: 0.5, bevelEnabled: false });
+    gableB.translate(0, 6.2, -6.3);
+    // Brick chimney with cap
+    const chimney = new THREE.BoxGeometry(1.15, 3.6, 1.15);
+    chimney.translate(2.4, 8.8, -2.4);
+    const chimCap = new THREE.BoxGeometry(1.5, 0.25, 1.5);
+    chimCap.translate(2.4, 10.65, -2.4);
+    // Front arched timber door + doorstep + wooden porch awning
+    const door = new THREE.BoxGeometry(1.6, 2.75, 0.22);
+    door.translate(0, 2.35, 6.32);
+    const doorStep = new THREE.BoxGeometry(2.6, 0.42, 1.4);
+    doorStep.translate(0, 0.85, 6.95);
+    const porchAwning = new THREE.BoxGeometry(3.2, 0.22, 1.6);
+    porchAwning.rotateX(0.28);
+    porchAwning.translate(0, 4.0, 6.9);
+
+    const barnParts = [
+      colorizeGeo(hFound, 0x86817a),
+      colorizeGeo(hWalls, 0xe8dfd0),
+      colorizeGeo(gableF, 0xe8dfd0),
+      colorizeGeo(gableB, 0xe8dfd0),
+      colorizeGeo(roofSlopeL, 0xb85233),
+      colorizeGeo(roofSlopeR, 0xa8492c),
+      colorizeGeo(ridgeBeam, 0x6b4528),
+      colorizeGeo(chimney, 0x9c4c38),
+      colorizeGeo(chimCap, 0x736c66),
+      colorizeGeo(door, 0x5c3a21),
+      colorizeGeo(doorStep, 0x9c968e),
+      colorizeGeo(porchAwning, 0x6b4528),
     ];
-    const barnGeo = this._trackDisposable(mergeGeometries(allBarn));
+    // Corner wooden beams
+    for (const cxB of [-4.75, 4.75]) {
+      for (const czB of [-6.25, 6.25]) {
+        const beam = new THREE.BoxGeometry(0.45, 5.4, 0.45);
+        beam.translate(cxB, 3.6, czB);
+        barnParts.push(colorizeGeo(beam, 0x5e4229));
+      }
+    }
+    // Framed dark windows with sage-green wooden shutters on both long sides + front upper windows
+    for (const side of [-1, 1]) {
+      for (const wz of [-3.4, 0, 3.4]) {
+        const win = new THREE.BoxGeometry(0.18, 1.45, 1.35);
+        win.translate(side * 4.82, 4.1, wz);
+        const shutL = new THREE.BoxGeometry(0.14, 1.55, 0.5);
+        shutL.translate(side * 4.86, 4.1, wz - 0.92);
+        const shutR = new THREE.BoxGeometry(0.14, 1.55, 0.5);
+        shutR.translate(side * 4.86, 4.1, wz + 0.92);
+        barnParts.push(colorizeGeo(win, 0x263547), colorizeGeo(shutL, 0x4f7356), colorizeGeo(shutR, 0x4f7356));
+      }
+    }
+    for (const wx of [-2.4, 2.4]) {
+      const fWin = new THREE.BoxGeometry(1.3, 1.4, 0.18);
+      fWin.translate(wx, 4.1, 6.32);
+      barnParts.push(colorizeGeo(fWin, 0x263547));
+    }
+
+    const barnGeo = this._trackDisposable(
+      mergeGeometries(barnParts.map((g) => (g.index ? g.toNonIndexed() : g)))
+    );
     const barnMat = this._trackDisposable(
       new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.88 })
     );
@@ -1620,6 +1749,44 @@ export class InfiniteWorld {
     this.flowerBarns.castShadow = Boolean(quality.shadows);
     this.dynamicGroup.add(this.flowerBarns);
     this._barnSlots = new Array(12).fill(null);
+
+    // 17. Alpine Snowfall ONLY (glacier & cloud_summit — NO rain!)
+    this._weatherTime = 0;
+    this.weatherMode = 'clear';
+    const snowCount = 320;
+    const snowPos = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      snowPos[i * 3] = (hash1(i, 311) - 0.5) * 46;
+      snowPos[i * 3 + 1] = hash1(i, 312) * 20;
+      snowPos[i * 3 + 2] = (hash1(i, 313) - 0.5) * 64 - 12;
+    }
+    const snowGeo = this._trackDisposable(new THREE.BufferGeometry());
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    this.snowMat = this._trackDisposable(
+      new THREE.PointsMaterial({
+        color: 0xffffff,
+        size: 0.24,
+        map: this._cloudTex || null,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      })
+    );
+    this.snowPoints = new THREE.Points(snowGeo, this.snowMat);
+    this.snowPoints.name = 'WeatherSnow';
+    this.snowPoints.frustumCulled = false;
+    this.dynamicGroup.add(this.snowPoints);
+
+    // Zero-scale EVERY InstancedMesh slot on creation so NO uninitialized identity ghost sits at (0,0,0) on spawn!
+    _mat4.makeScale(0, 0, 0);
+    for (const child of this.dynamicGroup.children) {
+      if (child.isInstancedMesh) {
+        for (let i = 0; i < child.count; i++) {
+          child.setMatrixAt(i, _mat4);
+        }
+        child.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   _buildGantries() {
@@ -1746,8 +1913,8 @@ export class InfiniteWorld {
         const { primary, localDist } = getZoneStateAt(gz);
         // Never place overhead gantries inside tunnels, steel arch bridges, or floating over water/abyss!
         const unsafe =
-          (primary.hasTunnel && localDist >= 85 && localDist <= 395) ||
-          (primary.hasArch && Math.abs(localDist - 240) < 88) ||
+          (primary.hasTunnel && localDist >= TUNNEL_START - 25 && localDist <= TUNNEL_END + 25) ||
+          (primary.hasArch && Math.abs(localDist - ARCH_CENTER) < ARCH_SPAN_HALF + 32) ||
           primary.zone === 'lake_causeway' ||
           primary.zone === 'cliffside_drop';
         if (unsafe) {
@@ -1854,7 +2021,7 @@ export class InfiniteWorld {
 
       // Shoulders (4 verts/row each) — drop concrete viaduct fascia -1.8m on bridges/cliffside!
       const zState = getZoneStateAt(z);
-      const isCauseway = zState.primary.zone === 'lake_causeway';
+      const isCauseway = zState.primary.zone === 'lake_causeway' && zState.localDist >= 105 && zState.localDist <= CHUNK_LEN - 105;
       const isCliffside = zState.primary.zone === 'cliffside_drop';
       const isArchSpan = getArchChasmFactor(z) > 0.05;
       const dropL = isCauseway || isArchSpan;
@@ -1947,18 +2114,36 @@ export class InfiniteWorld {
     const n = (Math.sin(z * 0.037 + lat * 0.043) * 0.5 + 0.5) * 0.6 +
               (Math.cos(z * 0.089 - lat * 0.071) * 0.5 + 0.5) * 0.4;
 
-    // Base grass -> meadow blend
+    // Base grass -> meadow blend (enriched zone-specific ground character!)
+    const { primary, secondary, blend } = getZoneStateAt(z);
+    const isForest = primary.zone === 'canopy_avenue';
+    const isPlains = primary.zone === 'flower_meadow';
+    const isGorge = primary.zone === 'deep_gorge';
+    const isCliff = primary.zone === 'cliffside_drop';
+
     const meadowMix = smoothstep(0.28, 0.78, n);
     let r = lerp(biome.grass[0], biome.meadow[0], meadowMix);
     let g = lerp(biome.grass[1], biome.meadow[1], meadowMix);
     let b = lerp(biome.grass[2], biome.meadow[2], meadowMix);
 
-    // Subtle dark wet pebble/silt edge along right valley shoreline & underwater basin
-    if (lat > 0 && yOff < -1.1) {
-      const wet = smoothstep(-1.1, -2.8, yOff);
-      r = lerp(r, 0.24, wet * 0.75);
-      g = lerp(g, 0.25, wet * 0.75);
-      b = lerp(b, 0.24, wet * 0.68);
+    if (isForest) {
+      // Deep lush forest moss & warm earthy woodland loam
+      r = lerp(r, 0.14, 0.45);
+      g = lerp(g, 0.30, 0.45);
+      b = lerp(b, 0.12, 0.45);
+    } else if (isPlains) {
+      // Bright sunlit emerald meadow pasture
+      r = lerp(r, 0.28, 0.35);
+      g = lerp(g, 0.48, 0.35);
+      b = lerp(b, 0.18, 0.35);
+    }
+
+    // Subtle dark wet pebble/silt edge along shoreline & underwater basin
+    if (yOff < -1.1) {
+      const wet = smoothstep(-1.1, -3.2, yOff);
+      r = lerp(r, 0.22, wet * 0.72);
+      g = lerp(g, 0.23, wet * 0.72);
+      b = lerp(b, 0.22, wet * 0.65);
     }
 
     // Approximate 2D slope (lateral + longitudinal) for sharp exposed cliff rock faces!
@@ -1966,29 +2151,30 @@ export class InfiniteWorld {
     const dyLat = Math.abs(sampleTerrainOffsetY(lat + (lat < 0 ? -sampleStep : sampleStep), z) - yOff) / sampleStep;
     const dyZ = Math.abs(sampleTerrainOffsetY(lat, z - sampleStep) - yOff) / sampleStep;
     const slope = Math.hypot(dyLat, dyZ);
-    const slopeRock = smoothstep(0.32, 0.78, slope);
-    const altRock = smoothstep(12 + n * 6, 28 + n * 8, yOff);
-    const rockMix = clamp(Math.max(slopeRock * 0.96, altRock), 0, 1);
+    const slopeRock = smoothstep(0.32, 0.75, slope);
+    const altRock = smoothstep(isGorge || isCliff ? 8 + n * 4 : 26 + n * 8, isGorge || isCliff ? 20 + n * 6 : 48 + n * 10, yOff);
+    // Keep plains & forests lush green — NO rock cliffs invading flat meadow/woodland!
+    const zoneRockCap = isPlains || isForest ? 0.18 : 1.0;
+    const rockMix = clamp(Math.max(slopeRock * 0.96, altRock) * zoneRockCap, 0, 1);
 
-    // Subtle stratified horizontal geological cliff bands (gorgeous in Canyon & Alps!)
-    const strata = 0.84 + 0.24 * Math.sin(yOff * 0.42 + n * 2.1);
-    r = lerp(r, biome.rock[0] * strata, rockMix);
-    g = lerp(g, biome.rock[1] * strata, rockMix);
-    b = lerp(b, biome.rock[2] * strata * 1.02, rockMix);
+    // Stratified horizontal geological cliff bands
+    const strata = 0.80 + 0.26 * Math.sin(yOff * 0.38 + n * 2.1);
+    r = lerp(r, biome.rock[0] * strata * 0.92, rockMix);
+    g = lerp(g, biome.rock[1] * strata * 0.92, rockMix);
+    b = lerp(b, biome.rock[2] * strata * 0.95, rockMix);
 
-    // #7 Flower Meadow: crisp patchwork lavender purple & golden rapeseed bands
-    const { primary, secondary, blend } = getZoneStateAt(z);
+    // #7 Flower Meadow: broad soft rolling lavender & golden rapeseed patchwork across wide open plains
     let flowerWeight = primary.zone === 'flower_meadow' ? 1 - blend : 0;
     if (secondary.zone === 'flower_meadow') flowerWeight += blend;
-    if (flowerWeight > 0.01 && yOff > -0.4 && yOff < 36) {
-      const altFade = 1.0 - smoothstep(24, 36, yOff);
-      const slopeFade = 1.0 - smoothstep(0.45, 0.85, slope);
-      const parcelBand = Math.floor(z / 44) & 1;
-      const goldMix = parcelBand ? 0.92 : 0.08;
-      const fr = lerp(0.48, 0.93, goldMix);
-      const fg = lerp(0.27, 0.77, goldMix);
-      const fb = lerp(0.76, 0.14, goldMix);
-      const strength = clamp(flowerWeight * altFade * slopeFade * 0.92, 0, 1);
+    if (flowerWeight > 0.01 && yOff > -0.6 && yOff < 22) {
+      const altFade = 1.0 - smoothstep(14, 22, yOff);
+      const slopeFade = 1.0 - smoothstep(0.38, 0.70, slope);
+      const patch = Math.sin(z * 0.018 + lat * 0.012) * 0.5 + 0.5;
+      const goldMix = smoothstep(0.35, 0.65, patch);
+      const fr = lerp(0.52, 0.88, goldMix);
+      const fg = lerp(0.34, 0.72, goldMix);
+      const fb = lerp(0.74, 0.18, goldMix);
+      const strength = clamp(flowerWeight * altFade * slopeFade * 0.78, 0, 1);
       r = lerp(r, fr, strength);
       g = lerp(g, fg, strength);
       b = lerp(b, fb, strength);
@@ -1998,22 +2184,24 @@ export class InfiniteWorld {
     let summitWeight = primary.zone === 'cloud_summit' ? 1 - blend : 0;
     if (secondary.zone === 'cloud_summit') summitWeight += blend;
     if (summitWeight > 0.01) {
-      r = lerp(r, biome.rock[0] * 0.96, summitWeight * 0.72);
-      g = lerp(g, biome.rock[1] * 0.98, summitWeight * 0.72);
-      b = lerp(b, biome.rock[2] * 1.04, summitWeight * 0.72);
+      r = lerp(r, biome.rock[0] * 0.94, summitWeight * 0.78);
+      g = lerp(g, biome.rock[1] * 0.96, summitWeight * 0.78);
+      b = lerp(b, biome.rock[2] * 1.02, summitWeight * 0.78);
       const shoulderSnow = (1 - smoothstep(9.5, 22, Math.abs(lat))) * smoothstep(-3.0, 0.5, yOff) * summitWeight;
-      r = lerp(r, biome.snow[0], shoulderSnow * 0.75);
-      g = lerp(g, biome.snow[1], shoulderSnow * 0.75);
-      b = lerp(b, biome.snow[2], shoulderSnow * 0.75);
+      r = lerp(r, biome.snow[0], shoulderSnow * 0.78);
+      g = lerp(g, biome.snow[1], shoulderSnow * 0.78);
+      b = lerp(b, biome.snow[2], shoulderSnow * 0.78);
     }
 
-    // Crisp snow peaks strictly on upper ledges (slides off near-vertical cliffs!)
-    const snowStart = 30 + biome.snowShift + n * 8;
-    const snowEnd = 52 + biome.snowShift + n * 9;
-    const snowMix = smoothstep(snowStart, snowEnd, yOff) * clamp(1.0 - slopeRock * 0.62, 0, 1);
-    r = lerp(r, biome.snow[0], snowMix);
-    g = lerp(g, biome.snow[1], snowMix);
-    b = lerp(b, biome.snow[2], snowMix);
+    // Realistic HIGH alpine snowline (ONLY towering distant peaks wear snow; mountains are rich rugged rock!)
+    if (!isForest && !isPlains) {
+      const snowStart = 96 + biome.snowShift + n * 12;
+      const snowEnd = 132 + biome.snowShift + n * 14;
+      const snowMix = smoothstep(snowStart, snowEnd, yOff) * clamp(1.0 - slopeRock * 0.72, 0, 1);
+      r = lerp(r, biome.snow[0], snowMix);
+      g = lerp(g, biome.snow[1], snowMix);
+      b = lerp(b, biome.snow[2], snowMix);
+    }
 
     // Subtle grounding shadow right along shoulder embankment
     if (isRoadEdge) {
@@ -2094,8 +2282,9 @@ export class InfiniteWorld {
 
       const z = slot * this.lampSpacing;
       const { primary, localDist } = getZoneStateAt(z);
+      const tSpan = getTunnelSpan(primary.idx);
       // Skip street lamps inside mountain tunnels (ceiling tunnel lights illuminate interior!)
-      if (primary.hasTunnel && localDist >= 104 && localDist <= 376) {
+      if (tSpan.active && localDist >= tSpan.start - 6 && localDist <= tSpan.end + 6) {
         _mat4.makeScale(0, 0, 0);
         this.lampPoles.setMatrixAt(idx, _mat4);
         this.lampArms.setMatrixAt(idx, _mat4);
@@ -2202,15 +2391,18 @@ export class InfiniteWorld {
       const waterInfo = getZoneWaterInfo(z);
       const inRiverChannel =
         waterInfo.kind === 'river' && lat >= waterInfo.innerLat - 2.5 && lat <= waterInfo.outerLat + 2.5;
+      const tSpanP = getTunnelSpan(primaryZone.idx);
       const inTunnelSpan =
-        primaryZone.hasTunnel && zoneState.localDist >= 100 && zoneState.localDist <= 380 && Math.abs(lat) < 30;
-      const inCausewayWater = primaryZone.zone === 'lake_causeway' && Math.abs(lat) < 82;
-      const inArchChasm = getArchChasmFactor(z) > 0.1 && Math.abs(lat) < 70;
+        tSpanP.active && zoneState.localDist >= tSpanP.start - 10 && zoneState.localDist <= tSpanP.end + 10 && Math.abs(lat) < 30;
+      const inCausewayWater = primaryZone.zone === 'lake_causeway' && zoneState.localDist >= 100 && zoneState.localDist <= CHUNK_LEN - 100;
+      const inArchChasm = getArchChasmFactor(z) > 0.05;
       const yOff = sampleTerrainOffsetY(lat, z);
+      const slopeLat = Math.abs(sampleTerrainOffsetY(lat + (lat < 0 ? -4 : 4), z) - yOff) / 4;
       const allowDeepValley = inCliffside || inGorge;
       const tooLow = allowDeepValley ? yOff < -64 : yOff < -1.55;
-      // Skip underwater, tunnel interior, summit above treeline, arch chasm, or extreme snowy peaks
-      if (inTunnelSpan || inCausewayWater || inRiverChannel || inArchChasm || inSummit || tooLow || yOff > 44) {
+      // Only grow trees on physical soil slopes (NEVER clinging to sheer rock cliffs or high snow!)
+      const tooSteep = slopeLat > (inGorge || inCliffside ? 0.42 : 0.62) && !inCanopy;
+      if (inTunnelSpan || inCausewayWater || inRiverChannel || inArchChasm || inSummit || tooLow || tooSteep || yOff > 36) {
         _mat4.makeScale(0, 0, 0);
         this.pineTrunks.setMatrixAt(idx, _mat4);
         this.pineTier1.setMatrixAt(idx, _mat4);
@@ -2249,7 +2441,10 @@ export class InfiniteWorld {
           : getBiomeForDistance(Math.max(0, -z)).id;
       const spRoll = hash1(slot, 37);
       let species = 'pine';
-      if (localId === 'sakura') {
+      if (inCanopy || inFlower) {
+        // Pure real woodland trees ONLY in forests & open meadow windbreaks (no cacti/mesas/ice spires!)
+        species = spRoll < 0.45 ? 'pine' : spRoll < 0.80 ? 'broadleaf' : 'cypress';
+      } else if (localId === 'sakura') {
         species = spRoll < 0.68 ? 'broadleaf' : spRoll < 0.88 ? 'pine' : 'cypress';
       } else if (localId === 'canyon') {
         species = spRoll < 0.62 ? 'cactus' : 'mesa';
@@ -2401,8 +2596,9 @@ export class InfiniteWorld {
 
       const z = slot * this.boulderSpacing + (hash1(slot, 41) - 0.5) * this.boulderSpacing * 0.8;
       const { primary, localDist } = getZoneStateAt(z);
+      const tSpanB = getTunnelSpan(primary.idx);
       if (
-        (primary.hasTunnel && localDist >= 102 && localDist <= 378) ||
+        (tSpanB.active && localDist >= tSpanB.start - 8 && localDist <= tSpanB.end + 8) ||
         primary.zone === 'lake_causeway' ||
         primary.zone === 'flower_meadow' ||
         getArchChasmFactor(z) > 0.1
@@ -2484,8 +2680,9 @@ export class InfiniteWorld {
       const { primary, localDist } = zoneState;
       const isGorge = primary.zone === 'deep_gorge';
       const isCliffside = primary.zone === 'cliffside_drop';
-      const inTunnelSpan = primary.hasTunnel && localDist >= 106 && localDist <= 374;
-      const inArchChasm = getArchChasmFactor(z) > 0.08;
+      const tSpanC = getTunnelSpan(primary.idx);
+      const inTunnelSpan = tSpanC.active && localDist >= tSpanC.start - 4 && localDist <= tSpanC.end + 4;
+      const inArchChasm = getArchChasmFactor(z) > 0.01;
 
       if ((!isGorge && !isCliffside) || inTunnelSpan || inArchChasm) {
         _mat4.makeScale(0, 0, 0);
@@ -2514,7 +2711,7 @@ export class InfiniteWorld {
       _dummy.scale.set(sxL, syL, szL);
       _dummy.updateMatrix();
       this.cliffWalls.setMatrixAt(idx * 2, _dummy.matrix);
-      const shadeL = 0.62 + hash1(slot, 67) * 0.26;
+      const shadeL = 0.50 + hash1(slot, 67) * 0.22;
       _color.setRGB(biome.rock[0] * shadeL, biome.rock[1] * shadeL, biome.rock[2] * shadeL);
       this.cliffWalls.setColorAt(idx * 2, _color);
 
@@ -2529,7 +2726,7 @@ export class InfiniteWorld {
         _dummy.scale.set(sxR, syR, szR);
         _dummy.updateMatrix();
         this.cliffWalls.setMatrixAt(idx * 2 + 1, _dummy.matrix);
-        const shadeR = 0.58 + hash1(slot, 74) * 0.26;
+        const shadeR = 0.46 + hash1(slot, 74) * 0.22;
         _color.setRGB(biome.rock[0] * shadeR, biome.rock[1] * shadeR, biome.rock[2] * shadeR);
         this.cliffWalls.setColorAt(idx * 2 + 1, _color);
       } else {
@@ -2557,8 +2754,8 @@ export class InfiniteWorld {
       dirty = true;
 
       const z = slot * this.pierSpacing;
-      const { primary } = getZoneStateAt(z);
-      const isCauseway = primary.zone === 'lake_causeway';
+      const { primary, localDist } = getZoneStateAt(z);
+      const isCauseway = primary.zone === 'lake_causeway' && localDist >= 112 && localDist <= CHUNK_LEN - 112;
       const isCliffside = primary.zone === 'cliffside_drop';
       const inArchSpan = getArchChasmFactor(z) > 0.05;
       if ((!isCauseway && !isCliffside) || inArchSpan) {
@@ -2630,7 +2827,8 @@ export class InfiniteWorld {
 
       const z = slot * this.tunnelSpacing;
       const { primary, localDist } = getZoneStateAt(z);
-      if (!primary.hasTunnel || localDist < 110 || localDist > 370) {
+      const tSpan = getTunnelSpan(primary.idx);
+      if (!tSpan.active || localDist < tSpan.start || localDist > tSpan.end) {
         _mat4.makeScale(0, 0, 0);
         this.tunnelShells.setMatrixAt(idx, _mat4);
         this.tunnelLights.setMatrixAt(idx, _mat4);
@@ -2658,7 +2856,7 @@ export class InfiniteWorld {
       }
 
       // Denser bright threshold lights near entrance/exit portals
-      const nearPortal = localDist < 164 || localDist > 316;
+      const nearPortal = (tSpan.isStart && localDist < tSpan.start + 54) || (tSpan.isEnd && localDist > tSpan.end - 54);
       if (nearPortal || (slot & 1) === 0) {
         _dummy.position.set(cx, cy + 7.45, z);
         _dummy.updateMatrix();
@@ -2688,8 +2886,8 @@ export class InfiniteWorld {
         if (this._tunnelPortalSlots[pi] === cIdx) continue;
         this._tunnelPortalSlots[pi] = cIdx;
         pDirty = true;
-        const meta = getChunkMeta(cIdx);
-        if (!meta.hasTunnel) {
+        const tSpan = getTunnelSpan(cIdx);
+        if (!tSpan.active) {
           _mat4.makeScale(0, 0, 0);
           this.tunnelPortals.setMatrixAt(pi * 2, _mat4);
           this.tunnelPortals.setMatrixAt(pi * 2 + 1, _mat4);
@@ -2697,10 +2895,15 @@ export class InfiniteWorld {
         }
         const chunkStart = -(140 + (cIdx - 1) * CHUNK_LEN);
         const ends = [
-          { z: chunkStart - 110, flip: 0 },
-          { z: chunkStart - 370, flip: Math.PI },
+          { show: tSpan.isStart, z: chunkStart - tSpan.start, flip: 0 },
+          { show: tSpan.isEnd, z: chunkStart - tSpan.end, flip: Math.PI },
         ];
         for (let k = 0; k < 2; k++) {
+          if (!ends[k].show) {
+            _mat4.makeScale(0, 0, 0);
+            this.tunnelPortals.setMatrixAt(pi * 2 + k, _mat4);
+            continue;
+          }
           const ez = ends[k].z;
           _dummy.position.set(roadCenterX(ez), roadElevationY(ez) - 0.15, ez);
           _dummy.rotation.order = 'YXZ';
@@ -2711,6 +2914,31 @@ export class InfiniteWorld {
         }
       }
       if (pDirty) this.tunnelPortals.instanceMatrix.needsUpdate = true;
+    }
+
+    // Position tunnelDarkPlug at far edge of rendered tunnel ribbon whenever the REAL exit is still farther ahead!
+    if (this.tunnelDarkPlug) {
+      const zs = getZoneStateAt(carZ);
+      const tsNow = getTunnelSpan(zs.primary.idx);
+      if (tsNow.active && zs.localDist >= tsNow.start && zs.localDist <= tsNow.end) {
+        // Compute total remaining distance to the true end of this possibly multi-chunk tunnel
+        let endChunk = zs.primary.idx;
+        let guard = 0;
+        while (!getTunnelSpan(endChunk).isEnd && guard++ < 8) endChunk += 1;
+        const endWorldZ = -(140 + (endChunk - 1) * CHUNK_LEN + getTunnelSpan(endChunk).end);
+        const distToRealExit = carZ - endWorldZ; // positive because moving toward -Z
+        const plugDist = this.aheadDist * 0.86;
+        if (distToRealExit > plugDist + 30) {
+          const pz = carZ - plugDist;
+          this.tunnelDarkPlug.visible = true;
+          this.tunnelDarkPlug.position.set(roadCenterX(pz), roadElevationY(pz) + 5.0, pz);
+          this.tunnelDarkPlug.rotation.set(0, Math.atan(roadSlopeX(pz)), 0);
+        } else {
+          this.tunnelDarkPlug.visible = false;
+        }
+      } else {
+        this.tunnelDarkPlug.visible = false;
+      }
     }
   }
 
@@ -2735,7 +2963,7 @@ export class InfiniteWorld {
         continue;
       }
 
-      const z = -(140 + (cIdx - 1) * CHUNK_LEN + 240);
+      const z = -(140 + (cIdx - 1) * CHUNK_LEN + ARCH_CENTER);
       const cx = roadCenterX(z);
       const cy = roadElevationY(z);
       const yaw = Math.atan(roadSlopeX(z));
@@ -2772,7 +3000,7 @@ export class InfiniteWorld {
         !primary.hasWindFarm ||
         primary.zone === 'lake_causeway' ||
         primary.zone === 'deep_gorge' ||
-        (primary.hasTunnel && localDist >= 60 && localDist <= 420)
+        (primary.hasTunnel && localDist >= TUNNEL_START - 50 && localDist <= TUNNEL_END + 50)
       ) {
         this._windTransforms[idx] = null;
         _mat4.makeScale(0, 0, 0);
@@ -2964,25 +3192,22 @@ export class InfiniteWorld {
       const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
       const px = invNorm;
       const pz = -slopeX * invNorm;
-      const parcelGold = (Math.floor(z / 44) & 1) === 1;
-      const rowHex = parcelGold ? 0xf2c81a : 0x7642bd;
+      const parcelGold = (Math.floor(z / 88) & 1) === 1;
+      const rowHex = parcelGold ? 0xd9b02b : 0x7b58b8;
 
       for (const sIdx of [0, 1]) {
         const side = sIdx === 0 ? -1 : 1;
-        const rLat = side * 26.5;
-        const ry = sampleTerrainOffsetY(rLat, z);
-        _dummy.rotation.order = 'XYZ';
-        _dummy.position.set(cx + rLat * px, cy + ry + 0.12, z + rLat * pz);
-        _dummy.rotation.set(0, yaw, 0);
-        _dummy.scale.set(1.2, 1.0, 1.0);
-        _dummy.updateMatrix();
-        this.flowerRows.setMatrixAt(idx * 2 + sIdx, _dummy.matrix);
+        // Keep terrain vertex-colored flower hills 100% smooth & natural — hide floating boxes!
+        _mat4.makeScale(0, 0, 0);
+        this.flowerRows.setMatrixAt(idx * 2 + sIdx, _mat4);
         _color.setHex(rowHex);
         this.flowerRows.setColorAt(idx * 2 + sIdx, _color);
 
         const wLat = side * 11.4;
         const wy = sampleTerrainOffsetY(wLat, z);
+        _dummy.rotation.order = 'XYZ';
         _dummy.position.set(cx + wLat * px, cy + wy + 0.35, z + wLat * pz);
+        _dummy.rotation.set(0, yaw, 0);
         _dummy.scale.set(1, 1, 1);
         _dummy.updateMatrix();
         this.flowerWalls.setMatrixAt(idx * 2 + sIdx, _dummy.matrix);
@@ -3013,7 +3238,7 @@ export class InfiniteWorld {
           this.flowerBarns.setMatrixAt(bi, _mat4);
           continue;
         }
-        const bz = -(140 + (cIdx - 1) * CHUNK_LEN + 240);
+        const bz = -(140 + (cIdx - 1) * CHUNK_LEN + ARCH_CENTER);
         const side = meta.dir < 0 ? -1 : 1;
         const lat = side * 52;
         const by = sampleTerrainOffsetY(lat, bz);
@@ -3144,18 +3369,61 @@ export class InfiniteWorld {
       this.skyUniforms.uSunDir.value.set(preset.sunDir[0], preset.sunDir[1], preset.sunDir[2]).normalize();
     }
     this.skyUniforms.uStarStrength.value = preset.starStrength ?? 0.0;
+    this.skyUniforms.uAuroraStrength.value = preset.auroraStrength ?? 0.0;
     this.skyUniforms.uCloudColor.value.setHex(preset.cloudColor ?? 0xffffff);
     this.skyUniforms.uCloudOpacity.value = preset.cloudOpacity ?? 0.55;
-    this.skyUniforms.uIsNight.value = preset.id === 'night' ? 1.0 : 0.0;
+    this.skyUniforms.uIsNight.value = preset.id === 'night' || preset.id === 'aurora' ? 1.0 : 0.0;
 
     this.cloudMat.color.setHex(preset.cloudColor ?? 0xffffff);
     this.cloudMat.opacity = preset.cloudOpacity ?? 0.55;
-    this.lakeMat.color.setHex(preset.lakeColor ?? 0x195c8c);
+    this.lakeMat.color.setHex(preset.lakeColor ?? 0x1091db);
 
     if (typeof preset.lampsOn === 'boolean') {
       this.lampsOn = preset.lampsOn;
     }
     this._syncLightingGlow();
+  }
+
+  applyBlendedTime(a, b, t) {
+    if (!a || !b) return;
+    const cA = this._tmpColorA || (this._tmpColorA = new THREE.Color());
+    const cB = this._tmpColorB || (this._tmpColorB = new THREE.Color());
+    const mixU = (uni, ha, hb) => {
+      cA.setHex(ha);
+      cB.setHex(hb);
+      uni.value.copy(cA).lerp(cB, t);
+    };
+    mixU(this.skyUniforms.uZenith, a.zenith, b.zenith);
+    mixU(this.skyUniforms.uMid, a.mid, b.mid);
+    mixU(this.skyUniforms.uHorizon, a.horizon, b.horizon);
+    mixU(this.skyUniforms.uSunColor, a.sunColor, b.sunColor);
+    mixU(this.skyUniforms.uSunGlow, a.sunGlow, b.sunGlow);
+    mixU(this.skyUniforms.uCloudColor, a.cloudColor ?? 0xffffff, b.cloudColor ?? 0xffffff);
+    this.skyUniforms.uSunDir.value
+      .set(
+        lerp(a.sunDir[0], b.sunDir[0], t),
+        lerp(a.sunDir[1], b.sunDir[1], t),
+        lerp(a.sunDir[2], b.sunDir[2], t)
+      )
+      .normalize();
+    this.skyUniforms.uStarStrength.value = lerp(a.starStrength ?? 0, b.starStrength ?? 0, t);
+    this.skyUniforms.uAuroraStrength.value = lerp(a.auroraStrength ?? 0, b.auroraStrength ?? 0, t);
+    this.skyUniforms.uCloudOpacity.value = lerp(a.cloudOpacity ?? 0.55, b.cloudOpacity ?? 0.55, t);
+    const nA = a.id === 'night' || a.id === 'aurora' ? 1 : 0;
+    const nB = b.id === 'night' || b.id === 'aurora' ? 1 : 0;
+    this.skyUniforms.uIsNight.value = lerp(nA, nB, t);
+
+    this.cloudMat.color.copy(this.skyUniforms.uCloudColor.value);
+    this.cloudMat.opacity = this.skyUniforms.uCloudOpacity.value;
+    cA.setHex(a.lakeColor ?? 0x1091db);
+    cB.setHex(b.lakeColor ?? 0x1091db);
+    this.lakeMat.color.copy(cA).lerp(cB, t);
+
+    const lampsShouldBeOn = (t < 0.5 ? a.lampsOn : b.lampsOn) || this.skyUniforms.uIsNight.value > 0.25;
+    if (this.lampsOn !== lampsShouldBeOn) {
+      this.lampsOn = lampsShouldBeOn;
+      this._syncLightingGlow();
+    }
   }
 
   setLampsOn(on) {
@@ -3213,10 +3481,21 @@ export class InfiniteWorld {
     const carX = roadCenterX(safeZ);
     const carY = roadElevationY(safeZ);
 
-    // Sky dome & distant alpine mountain ring track player cleanly at any distance
+    // Smoothly track distant mountain ring so it NEVER bobs up/down wildly at 360 km/h!
     this.skyUniforms.uTime.value = this.elapsed;
     this.skyDome.position.set(carX, carY, safeZ);
-    this.horizonRing.position.set(carX, carY - 18, safeZ);
+    const zStateNow = getZoneStateAt(safeZ);
+    const flatNow = zStateNow.primary.zone === 'flower_meadow' || zStateNow.primary.zone === 'lake_causeway';
+    const flatNext = zStateNow.secondary.zone === 'flower_meadow' || zStateNow.secondary.zone === 'lake_causeway';
+    const plainFrac = (flatNow ? 1 - zStateNow.blend : 0) + (flatNext ? zStateNow.blend : 0);
+    const targetRingY = lerp(1.0, 0.02, clamp(plainFrac, 0, 1));
+    const slowScaleK = 1 - Math.exp(-0.35 * safeDt);
+    this._horizonScaleY = this._horizonScaleY === undefined ? targetRingY : lerp(this._horizonScaleY, targetRingY, slowScaleK);
+    const targetBaseY = carY * 0.25 - 26;
+    const slowBaseK = 1 - Math.exp(-0.30 * safeDt);
+    this._horizonBaseY = this._horizonBaseY === undefined ? targetBaseY : lerp(this._horizonBaseY, targetBaseY, slowBaseK);
+    this.horizonRing.scale.set(1, this._horizonScaleY, 1);
+    this.horizonRing.position.set(carX, this._horizonBaseY, safeZ);
 
     // Refresh distant horizon palette when biome segment changes
     const biomeBucket = Math.floor(safeDist / 120);
@@ -3254,6 +3533,43 @@ export class InfiniteWorld {
     this._updateGantries(safeZ);
     this._updateClouds(carX, carY, safeZ);
     this._updateSummitMist(carX, safeZ);
+    this._updateWeather(carX, carY, safeZ, safeDt);
+  }
+
+  _updateWeather(carX, carY, safeZ, dt) {
+    if (!this.snowPoints) return;
+    this._weatherTime += dt;
+    const zState = getZoneStateAt(safeZ);
+    const zone = zState.primary.zone;
+    const inTunnel = zState.primary.hasTunnel && zState.localDist >= TUNNEL_START && zState.localDist <= TUNNEL_END;
+    const localBiome =
+      this.forcedBiomeId && this.forcedBiomeId !== 'auto'
+        ? this.forcedBiomeId
+        : getBiomeForDistance(Math.max(0, -safeZ)).id;
+
+    // Snowfall only on Glacier / Cloud Summit (NO rain anywhere!)
+    const targetMode = localBiome === 'glacier' || zone === 'cloud_summit' ? 'snow' : 'clear';
+    this.weatherMode = targetMode;
+
+    const snowTarget = !inTunnel && targetMode === 'snow' ? 0.85 : 0.0;
+    const fade = 1 - Math.exp(-1.6 * dt);
+    this.snowMat.opacity += (snowTarget - this.snowMat.opacity) * fade;
+    if (this.roadMat && this.asphaltRough) this.roadMat.roughness = 1.0;
+
+    if (this.snowMat.opacity > 0.01) {
+      this.snowPoints.position.set(carX, carY, safeZ);
+      const pos = this.snowPoints.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) - 4.2 * dt;
+        let x = pos.getX(i) + Math.sin(this._weatherTime * 1.4 + i) * 1.6 * dt;
+        if (y < -1.0) {
+          y += 21.0;
+          x = (hash1(i + Math.floor(this._weatherTime * 12), 315) - 0.5) * 46;
+        }
+        pos.setXYZ(i, x, y, pos.getZ(i));
+      }
+      pos.needsUpdate = true;
+    }
   }
 
   dispose() {

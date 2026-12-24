@@ -41,6 +41,11 @@ export function createUI(callbacks) {
     endKicker: document.getElementById('endKicker'),
     endTitle: document.getElementById('endTitle'),
     endDist: document.getElementById('endDist'),
+    endTopSpeed: document.getElementById('endTopSpeed'),
+    endTime: document.getElementById('endTime'),
+    endDrift: document.getElementById('endDrift'),
+    endBest: document.getElementById('endBest'),
+    endRecordBadge: document.getElementById('endRecordBadge'),
     endHint: document.getElementById('endHint'),
     retryBtn: document.getElementById('retryBtn'),
     turnAlert: document.getElementById('turnAlert'),
@@ -261,10 +266,29 @@ export function createUI(callbacks) {
       els.overlay?.classList.toggle('hidden', !visible);
       if (els.startBtn) els.startBtn.textContent = resuming ? STRINGS[lang].resume : STRINGS[lang].play;
     },
-    showEndScreen({ finished, distanceMeters, countdownSec = 2 }) {
+    showEndScreen({
+      finished,
+      distanceMeters,
+      topSpeedKmh = 0,
+      driveTime = 0,
+      maxDriftTime = 0,
+      bestMeters = 0,
+      isNewRecord = false,
+    }) {
       const s = STRINGS[lang];
       lastState.endMode = finished ? 'finish' : 'crash';
       if (els.endDist) els.endDist.textContent = (distanceMeters / 1000).toFixed(2);
+      if (els.endTopSpeed) els.endTopSpeed.textContent = `${Math.round(topSpeedKmh)} KM/H`;
+      if (els.endTime) {
+        const total = Math.max(0, Math.floor(driveTime));
+        const mm = String(Math.floor(total / 60)).padStart(2, '0');
+        const ss = String(total % 60).padStart(2, '0');
+        els.endTime.textContent = `${mm}:${ss}`;
+      }
+      if (els.endDrift) els.endDrift.textContent = `${maxDriftTime.toFixed(1)}s`;
+      if (els.endBest) els.endBest.textContent = `${(Math.max(bestMeters, distanceMeters) / 1000).toFixed(2)} KM`;
+      if (els.endRecordBadge) els.endRecordBadge.classList.toggle('hidden', !isNewRecord);
+
       if (finished) {
         els.endPanel?.classList.add('finish');
         if (els.endKicker) els.endKicker.textContent = s.finishKicker;
@@ -276,7 +300,7 @@ export function createUI(callbacks) {
         if (els.endKicker) els.endKicker.textContent = s.crashKicker;
         if (els.endTitle) els.endTitle.textContent = s.crashTitle;
         if (els.retryBtn) els.retryBtn.textContent = s.restart;
-        if (els.endHint) els.endHint.textContent = s.crashHint(countdownSec);
+        if (els.endHint) els.endHint.textContent = s.crashHint();
       }
       els.endOverlay?.classList.remove('hidden');
       els.turnAlert?.classList.add('hidden');
