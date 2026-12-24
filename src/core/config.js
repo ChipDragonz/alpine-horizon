@@ -302,47 +302,138 @@ export function getBiomeById(id) {
 
 export const CAMERA_MODES = ['Chase', 'Hood', 'Cockpit', 'Orbit'];
 
-// Truly infinite deterministic winding highway with periodic SHARP hairpin/chicane bends
-// so the driver must brake, steer, and stay sharp (every ~540m!).
-const HAIRPIN_PERIOD = 540;
+// ============================================================================
+// Seeded Infinite Track & 12-Zone Landscape Director
+// ============================================================================
 
-function hairpinOffsetAndSlope(z) {
+export const ZONE_TYPES = [
+  'alpine_valley',   // Classic left mountain + right valley lake
+  'lake_causeway',   // #1: Bridge over water on BOTH sides + concrete piers
+  'deep_gorge',      // #3: Towering rock cliffs rising steeply on BOTH sides
+  'cliffside_drop',  // #4: Left mountain wall + right dramatic abyssal valley drop
+  'flower_meadow',   // #7: Rolling terraced lavender / rapeseed-gold meadows
+  'canopy_avenue',   // #9: Lush close-lined canopy avenue + falling petals/leaves
+];
+
+const CHUNK_LEN = 480;
+const BLEND_MARGIN = 70;
+
+function seededHash(idx, salt = 0) {
+  const s = Math.sin(idx * 127.1 + salt * 311.7 + 74.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+export function getChunkMeta(chunkIdx) {
+  if (chunkIdx <= 0) {
+    return {
+      idx: chunkIdx,
+      zone: 'alpine_valley',
+      track: 'sweep',
+      dir: 1,
+      amp: 20,
+      hasTunnel: false,
+      hasArch: false,
+      hasWindFarm: true,
+    };
+  }
+  const zRoll = seededHash(chunkIdx, 1);
+  // Deterministic non-repeating zone selection (never same zone twice in a row)
+  const prevIdx = chunkIdx - 1;
+  let zoneIdx = Math.floor(zRoll * ZONE_TYPES.length) % ZONE_TYPES.length;
+  if (chunkIdx > 1 && zoneIdx === Math.floor(seededHash(prevIdx, 1) * ZONE_TYPES.length) % ZONE_TYPES.length) {
+    zoneIdx = (zoneIdx + 1 + Math.floor(seededHash(chunkIdx, 9) * 3)) % ZONE_TYPES.length;
+  }
+  const zone = ZONE_TYPES[zoneIdx];
+
+  // Track shape (#10 Nitro Straight, #11 S-Curve Chicane, #12 Hairpin, plus Sweep)
+  const tRoll = seededHash(chunkIdx, 2);
+  let track = 'sweep';
+  if (zone === 'lake_causeway') {
+    track = tRoll < 0.55 ? 'straight' : 'sweep';
+  } else if (tRoll < 0.24) {
+    track = 'straight';
+  } else if (tRoll < 0.52) {
+    track = 'chicane';
+  } else if (tRoll < 0.78) {
+    track = 'hairpin';
+  }
+
+  const dir = seededHash(chunkIdx, 3) < 0.5 ? -1 : 1;
+  const amp = 26 + seededHash(chunkIdx, 4) * 20;
+  const hasTunnel = zone === 'deep_gorge' && seededHash(chunkIdx, 5) < 0.55;
+  const hasArch = (zone === 'lake_causeway' || zone === 'deep_gorge') && !hasTunnel && seededHash(chunkIdx, 6) < 0.65;
+  const hasWindFarm = (zone === 'alpine_valley' || zone === 'flower_meadow' || zone === 'cliffside_drop') && seededHash(chunkIdx, 7) < 0.58;
+
+  return { idx: chunkIdx, zone, track, dir, amp, hasTunnel, hasArch, hasWindFarm };
+}
+
+function segmentCurveOffsetAndSlope(z) {
   const dist = -z;
-  if (dist < 180) return { x: 0, dx: 0 };
-  const phase = (dist - 180) / HAIRPIN_PERIOD;
-  const idx = Math.floor(phase);
-  const local = (phase - idx) * HAIRPIN_PERIOD; // 0..540m
-  const dir = idx % 2 === 0 ? -1 : 1; // alternate left/right sharp turns
-  const sharpLen = 210;
-  if (local >= sharpLen) return { x: 0, dx: 0 };
-  const t = local / sharpLen;
-  // Smooth S-bend step into a dramatic tight corner and back out:
-  // sin(PI * t)^2 has smooth zero slope at both ends and strong peak slope mid-corner
-  const amp = 44 * dir;
-  const s = Math.sin(Math.PI * t);
-  const c = Math.cos(Math.PI * t);
+  if (dist < 140) return { x: 0, dx: 0 };
+  const shifted = dist - 140;
+  const idx = Math.floor(shifted / CHUNK_LEN) + 1;
+  const local = shifted % CHUNK_LEN;
+  const meta = getChunkMeta(idx);
+
+  // Active curve sits inside 75..405m of each 480m chunk so chunk boundaries always have 0 slope!
+  const pad = 75;
+  const activeLen = CHUNK_LEN - pad * 2;
+  if (local <= pad || local >= CHUNK_LEN - pad) return { x: 0, dx: 0 };
+
+  const u = (local - pad) / activeLen; // 0..1
+  if (meta.track === 'straight') {
+    return { x: 0, dx: 0 };
+  }
+  if (meta.track === 'chicane') {
+    // 3 linked S-curves (sin(PI*u)^2 * sin(3*PI*u)) -> zero position & slope at both ends!
+    const env = Math.sin(Math.PI * u);
+    const wave = Math.sin(3 * Math.PI * u);
+    const dEnv = Math.PI * Math.cos(Math.PI * u);
+    const dWave = 3 * Math.PI * Math.cos(3 * Math.PI * u);
+    const amp = meta.amp * 0.62 * meta.dir;
+    const x = amp * env * env * wave;
+    const du = 1 / activeLen;
+    const dxDist = amp * (2 * env * dEnv * wave + env * env * dWave) * du;
+    return { x, dx: -dxDist };
+  }
+  if (meta.track === 'hairpin') {
+    const s = Math.sin(Math.PI * u);
+    const c = Math.cos(Math.PI * u);
+    const amp = meta.amp * 1.15 * meta.dir;
+    const x = amp * s * s;
+    const dxDist = amp * (2 * Math.PI / activeLen) * s * c;
+    return { x, dx: -dxDist };
+  }
+  // Sweep
+  const s = Math.sin(Math.PI * u);
+  const c = Math.cos(Math.PI * u);
+  const amp = meta.amp * 0.55 * meta.dir;
   const x = amp * s * s;
-  // d/dz = -d/ddist (since dist = -z)
-  const dDist = amp * (2 * Math.PI / sharpLen) * s * c;
-  return { x, dx: -dDist };
+  const dxDist = amp * (2 * Math.PI / activeLen) * s * c;
+  return { x, dx: -dxDist };
 }
 
 export function roadCenterX(z) {
-  const h = hairpinOffsetAndSlope(z);
+  const h = segmentCurveOffsetAndSlope(z);
+  const dist = -z;
+  const idx = dist < 140 ? 0 : Math.floor((dist - 140) / CHUNK_LEN) + 1;
+  const meta = getChunkMeta(idx);
+  // Damp base sine curves during Nitro Straight chunks so straights feel genuinely straight & fast!
+  const straightDamp = meta.track === 'straight' ? 0.25 : 1.0;
   return (
-    Math.sin(z * 0.0029) * 42 +
-    Math.sin(z * 0.0067 + 1.25) * 16 +
-    Math.cos(z * 0.0013 + 0.45) * 28 +
+    (Math.sin(z * 0.0029) * 32 + Math.sin(z * 0.0067 + 1.25) * 12) * straightDamp +
     h.x
   );
 }
 
 export function roadSlopeX(z) {
-  const h = hairpinOffsetAndSlope(z);
+  const h = segmentCurveOffsetAndSlope(z);
+  const dist = -z;
+  const idx = dist < 140 ? 0 : Math.floor((dist - 140) / CHUNK_LEN) + 1;
+  const meta = getChunkMeta(idx);
+  const straightDamp = meta.track === 'straight' ? 0.25 : 1.0;
   return (
-    Math.cos(z * 0.0029) * 42 * 0.0029 +
-    Math.cos(z * 0.0067 + 1.25) * 16 * 0.0067 -
-    Math.sin(z * 0.0013 + 0.45) * 28 * 0.0013 +
+    (Math.cos(z * 0.0029) * 32 * 0.0029 + Math.cos(z * 0.0067 + 1.25) * 12 * 0.0067) * straightDamp +
     h.dx
   );
 }
@@ -361,7 +452,6 @@ export function getUpcomingTurn(z) {
   }
   const severity = Math.abs(maxDelta);
   if (severity < 0.34) return null;
-  // Looking down -Z: negative dX/dZ delta means curving LEFT (-X), positive means RIGHT (+X)
   return {
     direction: dir < 0 ? 'left' : 'right',
     sharp: severity >= 0.62,
@@ -371,15 +461,15 @@ export function getUpcomingTurn(z) {
 
 export function roadElevationY(z) {
   return (
-    Math.sin(z * 0.0034 + 0.3) * 7.5 +
-    Math.sin(z * 0.0085 + 2.1) * 2.8
+    Math.sin(z * 0.0034 + 0.3) * 8.5 +
+    Math.sin(z * 0.0085 + 2.1) * 3.2
   );
 }
 
 export function roadSlopeY(z) {
   return (
-    Math.cos(z * 0.0034 + 0.3) * 7.5 * 0.0034 +
-    Math.cos(z * 0.0085 + 2.1) * 2.8 * 0.0085
+    Math.cos(z * 0.0034 + 0.3) * 8.5 * 0.0034 +
+    Math.cos(z * 0.0085 + 2.1) * 3.2 * 0.0085
   );
 }
 
@@ -393,7 +483,45 @@ function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-// Domain-warped 4-octave ridged multifractal terrain (carves crisp alpine peaks, arêtes & gullies!)
+// Returns current chunk meta + smooth blend weights between adjacent chunks
+export function getZoneStateAt(z) {
+  const dist = -z;
+  if (dist < 140) {
+    const m0 = getChunkMeta(0);
+    return { primary: m0, secondary: m0, blend: 0, localDist: dist };
+  }
+  const shifted = dist - 140;
+  const idx = Math.floor(shifted / CHUNK_LEN) + 1;
+  const local = shifted % CHUNK_LEN;
+  const primary = getChunkMeta(idx);
+  if (local < BLEND_MARGIN) {
+    const prev = getChunkMeta(idx - 1);
+    const t = smoothstep(0, BLEND_MARGIN, local);
+    return { primary, secondary: prev, blend: 1 - t, localDist: local };
+  }
+  if (local > CHUNK_LEN - BLEND_MARGIN) {
+    const next = getChunkMeta(idx + 1);
+    const t = smoothstep(CHUNK_LEN - BLEND_MARGIN, CHUNK_LEN, local);
+    return { primary, secondary: next, blend: t, localDist: local };
+  }
+  return { primary, secondary: primary, blend: 0, localDist: local };
+}
+
+export function getZoneLabel(z) {
+  const { primary, localDist } = getZoneStateAt(z);
+  if (primary.hasTunnel && localDist > 110 && localDist < CHUNK_LEN - 110) return 'TUNNEL';
+  const map = {
+    alpine_valley: 'VALLEY',
+    lake_causeway: 'CAUSEWAY',
+    deep_gorge: 'GORGE',
+    cliffside_drop: 'CLIFFSIDE',
+    flower_meadow: 'MEADOW',
+    canopy_avenue: 'CANOPY',
+  };
+  return map[primary.zone] || 'HIGHWAY';
+}
+
+// Domain-warped 4-octave ridged multifractal terrain
 function ridgedNoise(x, z) {
   const wx = x + Math.sin(z * 0.015) * 18;
   const wz = z + Math.cos(x * 0.013) * 18;
@@ -404,24 +532,58 @@ function ridgedNoise(x, z) {
   return (o1 * o1 * 0.50) + (o2 * o2 * 0.28) + (o3 * o3 * 0.14) + (o4 * o4 * 0.08);
 }
 
-export function sampleTerrainOffsetY(lateral, z) {
+function sampleZoneHeight(zone, lateral, z, ridge, gully, spur) {
   const absLat = Math.abs(lateral);
-  if (absLat <= GUARDRAIL_X + 0.25) return -0.04;
-
   const d = absLat - (GUARDRAIL_X + 0.25);
-  const ridge = ridgedNoise(lateral, z);
-  const gully = Math.sin(z * 0.018 + lateral * 0.025) * 0.5 + 0.5;
-  const spur = Math.pow(1.0 - Math.abs(Math.sin(z * 0.0058 + lateral * 0.0072)), 1.6);
 
+  if (zone === 'lake_causeway') {
+    // Water under both sides of the bridge, distant peaks rising way out beyond ±75m!
+    if (d < 68) return -3.4 + Math.sin(d * 0.08) * 0.25;
+    const far = d - 68;
+    return -2.4 + smoothstep(0, 26, far) * 12 + Math.pow(Math.min(1, far / 130), 1.3) * (46 + ridge * 92);
+  }
+
+  if (zone === 'deep_gorge') {
+    // Dramatic steep rocky canyon cliffs rising close on BOTH sides!
+    const shoulder = smoothstep(0, 7, d);
+    const wall = shoulder * (10 + ridge * 18 + gully * 4);
+    const peak = Math.pow(Math.min(1, d / 115), 1.2) * (54 + ridge * 110 + spur * 40);
+    return wall + peak - 0.1;
+  }
+
+  if (zone === 'cliffside_drop') {
+    if (lateral < 0) {
+      const shoulder = smoothstep(0, 9, d);
+      return shoulder * (6 + ridge * 14) + Math.pow(Math.min(1, d / 130), 1.3) * (48 + ridge * 105);
+    }
+    // Sheer dramatic alpine abyss drop on the right side!
+    if (d < 4.5) return -0.15 - (d / 4.5) * 3.5;
+    if (d < 95) return -4.2 - Math.min(22, (d - 4.5) * 0.35) + ridge * 3.2;
+    const far = d - 95;
+    return -22 + Math.pow(Math.min(1, far / 140), 1.25) * (62 + ridge * 95);
+  }
+
+  if (zone === 'flower_meadow') {
+    // Gentle rolling terraced hillsides on both sides transitioning to distant peaks
+    const roll = smoothstep(0, 18, d) * (1.8 + ridge * 7.5 + gully * 3.5);
+    const far = Math.max(0, d - 55);
+    return roll + Math.pow(Math.min(1, far / 145), 1.45) * (32 + ridge * 76) - 0.1;
+  }
+
+  if (zone === 'canopy_avenue') {
+    // Soft low forested banks hugging both sides of the highway
+    const bank = smoothstep(0, 14, d) * (2.2 + ridge * 6.5);
+    const far = Math.max(0, d - 42);
+    return bank + Math.pow(Math.min(1, far / 150), 1.4) * (28 + ridge * 68) - 0.1;
+  }
+
+  // Default: alpine_valley (left mountain wall + right lake basin -> far snowy peaks)
   if (lateral < 0) {
-    // Left side: layered forested foothill cut rising into dramatic jagged rocky/snowy arêtes
     const shoulder = smoothstep(0, 14, d);
     const foothill = shoulder * (2.6 + ridge * 9.5 + gully * 2.5);
     const peak = Math.pow(Math.min(1, d / 155), 1.35) * (34 + ridge * 98 + spur * 48);
     return foothill + peak - 0.1;
   }
-
-  // Right side: natural bank dropping into alpine lake, then towering jagged mountain range
   if (d < 11) {
     const t = d / 11;
     return -0.06 - t * 2.15 + ridge * 0.45 * t;
@@ -433,6 +595,21 @@ export function sampleTerrainOffsetY(lateral, z) {
   const blend = smoothstep(0, 24, far);
   const peak = Math.pow(Math.min(1, far / 128), 1.28) * (44 + ridge * 106 + spur * 46);
   return -2.2 + blend * 10.0 + peak;
+}
+
+export function sampleTerrainOffsetY(lateral, z) {
+  const absLat = Math.abs(lateral);
+  if (absLat <= GUARDRAIL_X + 0.25) return -0.04;
+
+  const ridge = ridgedNoise(lateral, z);
+  const gully = Math.sin(z * 0.018 + lateral * 0.025) * 0.5 + 0.5;
+  const spur = Math.pow(1.0 - Math.abs(Math.sin(z * 0.0058 + lateral * 0.0072)), 1.6);
+
+  const { primary, secondary, blend } = getZoneStateAt(z);
+  const y1 = sampleZoneHeight(primary.zone, lateral, z, ridge, gully, spur);
+  if (blend <= 0.001 || primary.zone === secondary.zone) return y1;
+  const y2 = sampleZoneHeight(secondary.zone, lateral, z, ridge, gully, spur);
+  return y1 + (y2 - y1) * blend;
 }
 
 export function detectDefaultQuality() {

@@ -7,6 +7,9 @@ import {
   CAMERA_MODES,
   PHYSICS,
   getUpcomingTurn,
+  getZoneLabel,
+  getZoneStateAt,
+  getBiomeForDistance,
   detectDefaultQuality,
 } from './core/config.js';
 import { createSkyEnvMap } from './core/textures.js';
@@ -467,6 +470,23 @@ function animate(now) {
     }
   }
 
+  const zoneLabel = getZoneLabel(physics.z);
+  const activeZone = zoneLabel === 'TUNNEL' ? 'tunnel' : getZoneStateAt(physics.z).primary.zone;
+  const activeBiomeId = world.forcedBiomeId === 'auto' ? getBiomeForDistance(physics.distance).id : world.forcedBiomeId;
+
+  // #8 Cloud Summit & Tunnel Atmosphere: thicker misty fog on high climbs, cozy denser fog in tunnels
+  if (scene.fog) {
+    let targetFogDensity = preset.fogDensity;
+    if (physics.y > 5.0) {
+      const summitFactor = Math.min(1, (physics.y - 5.0) / 7.0);
+      targetFogDensity *= 1 + summitFactor * 0.45;
+    }
+    if (zoneLabel === 'TUNNEL') {
+      targetFogDensity = Math.max(targetFogDensity * 1.4, preset.fogDensity * 1.65);
+    }
+    scene.fog.density += (targetFogDensity - scene.fog.density) * (1 - Math.exp(-3.5 * dt));
+  }
+
   particles.update(dt, {
     carGroup: car.group,
     carY: physics.y,
@@ -475,6 +495,8 @@ function animate(now) {
     nitroActive: activePlay && physics.nitroActive,
     timePresetId: preset.id,
     speed: physics.speed,
+    zone: activeZone,
+    biomeId: activeBiomeId,
   });
 
   updateCamera(dt);
@@ -492,7 +514,7 @@ function animate(now) {
   }
 
   ui.updateStats({
-    biome: biomeLabel,
+    biome: `${biomeLabel} • ${zoneLabel}`,
     distance: physics.distance,
     speedKmh: physics.getSpeedKmh(),
     gear,

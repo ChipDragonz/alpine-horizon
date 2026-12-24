@@ -7,6 +7,17 @@ const MOTE_BOX_Z = 88;
 const MOTE_MIN_Y = 0.55;
 const MOTE_MAX_Y = 12.5;
 
+const PETAL_BOX_X = 48;
+const PETAL_BOX_Z = 76;
+const PETAL_MIN_Y = 0.35;
+const PETAL_MAX_Y = 14.0;
+
+const PETAL_THEMES = {
+  sakura: { colorA: 0xffa6c9, colorB: 0xffe3ef },
+  autumn: { colorA: 0xe84824, colorB: 0xf7b932 },
+  canopy_avenue: { colorA: 0x72b83e, colorB: 0xdec848 },
+};
+
 const MAX_SKIDS = 340;
 const SKID_WIDTH = 0.34;
 const SKID_MIN_SEG = 0.22;
@@ -59,6 +70,48 @@ function createMoteTexture() {
   grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPetalTexture() {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size * 0.5;
+
+  ctx.save();
+  ctx.translate(c, c);
+  ctx.rotate(-0.28);
+
+  // Crisp asymmetric petal / leaf silhouette
+  ctx.beginPath();
+  ctx.moveTo(0, -24);
+  ctx.bezierCurveTo(18, -16, 20, 10, 0, 24);
+  ctx.bezierCurveTo(-18, 12, -16, -14, 0, -24);
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(-14, -22, 14, 22);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.98)');
+  grad.addColorStop(0.6, 'rgba(245, 245, 245, 0.92)');
+  grad.addColorStop(1.0, 'rgba(215, 215, 215, 0.85)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Subtle central rib highlight for leaf/petal definition
+  ctx.beginPath();
+  ctx.moveTo(0, -18);
+  ctx.quadraticCurveTo(2, 0, 0, 19);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.restore();
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -173,12 +226,14 @@ export class ParticleSystem {
     this.smokeTexture = createSmokeTexture();
     this.sparkTexture = createSparkTexture();
     this.moteTexture = createMoteTexture();
+    this.petalTexture = createPetalTexture();
     this.skidTexture = createSkidTexture();
 
     this.smokePool = null;
     this.nitroPool = null;
     this.sparkPool = null;
     this.motePool = null;
+    this.petalPool = null;
     this.skidPool = null;
     this.maxSkids = MAX_SKIDS;
 
@@ -190,6 +245,7 @@ export class ParticleSystem {
     this.nitroAccum = 0;
     this.time = 0;
     this.currentMoteOpacity = MOTE_STYLES.day.opacity;
+    this.currentPetalOpacity = 0;
     this.pixelRatio = 1;
 
     this._prevWheelValid = [false, false];
@@ -391,6 +447,7 @@ export class ParticleSystem {
     this._disposePool(this.nitroPool);
     this._disposePool(this.sparkPool);
     this._disposePool(this.motePool);
+    this._disposePool(this.petalPool);
     if (this.skidPool) {
       this.group.remove(this.skidPool.mesh);
       this.skidPool.geo.dispose();
@@ -401,10 +458,12 @@ export class ParticleSystem {
     this.nitroPool = null;
     this.sparkPool = null;
     this.motePool = null;
+    this.petalPool = null;
 
     this.smokeTexture.dispose();
     this.sparkTexture.dispose();
     this.moteTexture.dispose();
+    this.petalTexture.dispose();
     this.skidTexture.dispose();
     this.scene.remove(this.group);
   }
@@ -414,17 +473,21 @@ export class ParticleSystem {
     this._disposePool(this.nitroPool);
     this._disposePool(this.sparkPool);
     this._disposePool(this.motePool);
+    this._disposePool(this.petalPool);
 
     const smokeCount = Math.max(8, Math.floor(quality?.smokeCount ?? 36));
     const nitroCount = Math.max(10, Math.floor(smokeCount * 0.65));
     const sparkCount = Math.max(8, Math.floor(quality?.sparkCount ?? 28));
     const moteCount = Math.max(16, Math.floor(quality?.moteCount ?? 80));
+    const petalCount = Math.max(24, Math.floor(moteCount * 0.85));
     this.pixelRatio = Math.min(quality?.pixelRatio ?? 1, window.devicePixelRatio || 1);
 
     this.smokePool = this._buildPointPool(smokeCount, this.smokeTexture, false);
     this.nitroPool = this._buildPointPool(nitroCount, this.smokeTexture, true);
     this.sparkPool = this._buildPointPool(sparkCount, this.sparkTexture, true);
     this.motePool = this._buildPointPool(moteCount, this.moteTexture, true);
+    this.petalPool = this._buildPointPool(petalCount, this.petalTexture, false);
+    this.petalPool.mat.uniforms.uOpacity.value = this.currentPetalOpacity;
 
     this.smokeCursor = 0;
     this.nitroCursor = 0;
@@ -454,6 +517,32 @@ export class ParticleSystem {
     mp.geo.attributes.position.needsUpdate = true;
     mp.geo.attributes.aSize.needsUpdate = true;
     mp.geo.attributes.aAlpha.needsUpdate = true;
+
+    // Seed falling petals / autumn leaves in a seamless wrapping box around origin
+    const pp = this.petalPool;
+    for (let i = 0; i < pp.count; i++) {
+      const px = (Math.random() - 0.5) * PETAL_BOX_X;
+      const pz = -PETAL_BOX_Z * 0.75 + Math.random() * PETAL_BOX_Z;
+      const py = roadElevationY(pz) + PETAL_MIN_Y + Math.random() * (PETAL_MAX_Y - PETAL_MIN_Y);
+      const i3 = i * 3;
+      pp.positions[i3] = px;
+      pp.positions[i3 + 1] = py;
+      pp.positions[i3 + 2] = pz;
+      pp.vx[i] = (Math.random() - 0.5) * 1.1;
+      pp.vy[i] = -(1.15 + Math.random() * 1.35);
+      pp.vz[i] = (Math.random() - 0.5) * 0.8;
+      pp.phase[i] = Math.random() * Math.PI * 2;
+      pp.huePick[i] = Math.random();
+      pp.baseSize[i] = 0.26 + Math.random() * 0.22;
+      pp.sizes[i] = pp.baseSize[i];
+      pp.rots[i] = Math.random() * Math.PI * 2;
+      pp.rotSpeed[i] = (Math.random() - 0.5) * 3.2;
+      pp.alphas[i] = 0.9;
+    }
+    pp.geo.attributes.position.needsUpdate = true;
+    pp.geo.attributes.aSize.needsUpdate = true;
+    pp.geo.attributes.aAlpha.needsUpdate = true;
+    pp.geo.attributes.aRot.needsUpdate = true;
   }
 
   _spawnSmokePuff(x, y, z, vx, vy, vz, size, maxLife, shade, intensity = 1) {
@@ -551,9 +640,10 @@ export class ParticleSystem {
     this.nitroPool.mat.uniforms.uScale.value = scale;
     this.sparkPool.mat.uniforms.uScale.value = scale;
     this.motePool.mat.uniforms.uScale.value = scale;
+    if (this.petalPool) this.petalPool.mat.uniforms.uScale.value = scale;
   }
 
-  update(dt, { carGroup, carY, drifting = false, driftIntensity, nitroActive = false, timePresetId = 'day', speed = 0 } = {}) {
+  update(dt, { carGroup, carY, drifting = false, driftIntensity, nitroActive = false, timePresetId = 'day', speed = 0, zone = '', biomeId = '' } = {}) {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     this.time += safeDt;
     this._updateBillboardScale();
@@ -851,5 +941,86 @@ export class ParticleSystem {
     mp.geo.attributes.aSize.needsUpdate = true;
     mp.geo.attributes.aAlpha.needsUpdate = true;
     mp.geo.attributes.color.needsUpdate = true;
+
+    // 8. Step falling petals / autumn leaves in sakura, autumn, or canopy_avenue (outside tunnels)
+    const pp = this.petalPool;
+    if (pp) {
+      const petalsActive = zone !== 'tunnel' && (zone === 'canopy_avenue' || biomeId === 'sakura' || biomeId === 'autumn');
+      const targetPetalOpacity = petalsActive ? 0.88 : 0.0;
+      this.currentPetalOpacity += (targetPetalOpacity - this.currentPetalOpacity) * Math.min(1, safeDt * 2.5);
+      pp.mat.uniforms.uOpacity.value = this.currentPetalOpacity;
+
+      if (this.currentPetalOpacity > 0.005 || petalsActive) {
+        const themeKey = biomeId === 'sakura' ? 'sakura' : (biomeId === 'autumn' ? 'autumn' : 'canopy_avenue');
+        const theme = PETAL_THEMES[themeKey];
+        this._vColorA.setHex(theme.colorA);
+        this._vColorB.setHex(theme.colorB);
+
+        const pHalfX = PETAL_BOX_X * 0.5;
+        const pZAhead = -PETAL_BOX_Z * 0.75;
+        const pZBehind = PETAL_BOX_Z * 0.25;
+
+        for (let i = 0; i < pp.count; i++) {
+          const i3 = i * 3;
+          const ph = pp.phase[i];
+          const flutterX = Math.sin(this.time * 2.1 + ph) * 1.45;
+          const flutterZ = Math.cos(this.time * 1.7 + ph * 1.3) * 0.65;
+          const flutterY = Math.sin(this.time * 2.6 + ph * 0.7) * 0.28;
+
+          let x = pp.positions[i3] + (pp.vx[i] + flutterX) * safeDt;
+          let y = pp.positions[i3 + 1] + (pp.vy[i] + flutterY) * safeDt;
+          let z = pp.positions[i3 + 2] + (pp.vz[i] + flutterZ) * safeDt;
+
+          const dxP = x - refX;
+          if (dxP > pHalfX || dxP < -pHalfX) {
+            x = Math.abs(dxP) > PETAL_BOX_X
+              ? refX + (Math.random() - 0.5) * PETAL_BOX_X
+              : x - Math.sign(dxP) * PETAL_BOX_X;
+          }
+
+          const dzP = z - refZ;
+          if (dzP > pZBehind || dzP < pZAhead) {
+            z = Math.abs(dzP) > PETAL_BOX_Z
+              ? refZ + pZAhead + Math.random() * PETAL_BOX_Z
+              : z + (dzP > pZBehind ? -PETAL_BOX_Z : PETAL_BOX_Z);
+            x = refX + (Math.random() - 0.5) * PETAL_BOX_X;
+            y = roadElevationY(z) + PETAL_MIN_Y + Math.random() * (PETAL_MAX_Y - PETAL_MIN_Y);
+          }
+
+          const groundY = roadElevationY(z);
+          const minPY = groundY + PETAL_MIN_Y;
+          const maxPY = groundY + PETAL_MAX_Y;
+          if (y < minPY) {
+            y = maxPY - Math.random() * 1.8;
+            x = refX + (Math.random() - 0.5) * PETAL_BOX_X;
+          } else if (y > maxPY + 2.0) {
+            y = maxPY - Math.random() * 1.5;
+          }
+
+          pp.positions[i3] = x;
+          pp.positions[i3 + 1] = y;
+          pp.positions[i3 + 2] = z;
+
+          pp.rots[i] += (pp.rotSpeed[i] + Math.sin(this.time * 2.8 + ph) * 1.5) * safeDt;
+          pp.sizes[i] = pp.baseSize[i] * (0.85 + 0.22 * Math.sin(this.time * 3.1 + ph));
+
+          // Soft fade near ground and top canopy edge so respawns never pop
+          const hNorm = Math.max(0, Math.min(1, (y - minPY) / (PETAL_MAX_Y - PETAL_MIN_Y)));
+          const edgeFade = Math.min(1, hNorm * 6.0) * Math.min(1, (1.0 - hNorm) * 5.0 + 0.25);
+          pp.alphas[i] = 0.92 * edgeFade;
+
+          this._vMix.copy(this._vColorA).lerp(this._vColorB, pp.huePick[i]);
+          pp.colors[i3] = this._vMix.r;
+          pp.colors[i3 + 1] = this._vMix.g;
+          pp.colors[i3 + 2] = this._vMix.b;
+        }
+
+        pp.geo.attributes.position.needsUpdate = true;
+        pp.geo.attributes.aSize.needsUpdate = true;
+        pp.geo.attributes.aAlpha.needsUpdate = true;
+        pp.geo.attributes.aRot.needsUpdate = true;
+        pp.geo.attributes.color.needsUpdate = true;
+      }
+    }
   }
 }

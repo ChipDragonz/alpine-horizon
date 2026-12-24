@@ -11,6 +11,8 @@ import {
   sampleTerrainOffsetY,
   getBiomeForDistance,
   getBiomeById,
+  getZoneStateAt,
+  getChunkMeta,
 } from '../core/config.js';
 import {
   createAsphaltPBR,
@@ -933,8 +935,8 @@ export class InfiniteWorld {
     this.terrainL.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colorCount), 3));
     this.terrainR.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colorCount), 3));
 
-    // 3. Curved alpine valley lake (right side only!)
-    this.lakeMesh = this._createStripMesh(segCount, 3, this.lakeMat, 'AlpineLakeStrip', false);
+    // 3. Curved alpine valley & causeway water strip (both sides: -88..+88)
+    this.lakeMesh = this._createStripMesh(segCount, 4, this.lakeMat, 'AlpineLakeStrip', false);
 
     // 4. Instanced guardrail posts & cat-eye reflectors
     const postPairs = Math.max(12, Math.floor((quality.postCount || 72) * 0.5));
@@ -1182,6 +1184,201 @@ export class InfiniteWorld {
 
     // 9. Two recycled sleek steel truss overhead gantries spaced every 450m
     this._buildGantries();
+
+    // 10. Concrete bridge piers (#1 Lake Causeway & #4 Cliffside Drop)
+    this.pierSpacing = 32;
+    this.pierPairs = Math.ceil(this.totalSpan / this.pierSpacing) + 2;
+    this.pierCount = this.pierPairs * 2;
+    const pierGeo = this._trackDisposable(new THREE.BoxGeometry(1.4, 6.5, 2.2));
+    const pierMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({ color: 0x868d96, roughness: 0.92, metalness: 0.04 })
+    );
+    this.pierMesh = new THREE.InstancedMesh(pierGeo, pierMat, this.pierCount);
+    this.pierMesh.name = 'BridgePiers';
+    this.pierMesh.frustumCulled = false;
+    this.pierMesh.castShadow = Boolean(quality.shadows);
+    this.pierMesh.receiveShadow = true;
+    this.dynamicGroup.add(this.pierMesh);
+    this._pierSlots = new Array(this.pierPairs).fill(null);
+
+    // 11. Mountain Tunnel (#2 hasTunnel): concrete arch shells + ceiling light strips
+    this.tunnelSpacing = 12;
+    this.tunnelCount = Math.ceil(this.totalSpan / this.tunnelSpacing) + 2;
+    const tunnelShellGeo = this._trackDisposable(
+      new THREE.CylinderGeometry(11.2, 11.2, 12.4, 14, 1, true, 0, Math.PI)
+    );
+    // Rotate so arch spans -X..+X over highway, rises in +Y, and extrudes along Z
+    tunnelShellGeo.rotateX(Math.PI * 0.5);
+    tunnelShellGeo.rotateZ(Math.PI * 0.5);
+    const tunnelShellMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b4048,
+        roughness: 0.9,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      })
+    );
+    this.tunnelShells = new THREE.InstancedMesh(tunnelShellGeo, tunnelShellMat, this.tunnelCount);
+    this.tunnelShells.name = 'TunnelShells';
+    this.tunnelShells.frustumCulled = false;
+    this.tunnelShells.receiveShadow = true;
+    this.dynamicGroup.add(this.tunnelShells);
+
+    const tunnelLightGeo = this._trackDisposable(new THREE.BoxGeometry(1.8, 0.16, 4.5));
+    const tunnelLightMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe4c4,
+        emissive: 0xffb86b,
+        emissiveIntensity: 2.2,
+        roughness: 0.25,
+      })
+    );
+    this.tunnelLights = new THREE.InstancedMesh(tunnelLightGeo, tunnelLightMat, this.tunnelCount);
+    this.tunnelLights.name = 'TunnelLights';
+    this.tunnelLights.frustumCulled = false;
+    this.dynamicGroup.add(this.tunnelLights);
+    this._tunnelSlots = new Array(this.tunnelCount).fill(null);
+
+    // 12. Steel Arch Bridge (#5 hasArch): sleek crimson/white painted steel arch trusses
+    this.archCount = 6;
+    const archSpanHalf = 26;
+    const archLat = GUARDRAIL_X + 1.15;
+    const archHeight = 15.5;
+    const archSegs = 12;
+    const archParts = [];
+    const whiteParts = [];
+    for (const side of [-1, 1]) {
+      const rx = side * archLat;
+      for (let s = 0; s < archSegs; s++) {
+        const u0 = (s / archSegs) * 2 - 1;
+        const u1 = ((s + 1) / archSegs) * 2 - 1;
+        const z0 = u0 * archSpanHalf;
+        const z1 = u1 * archSpanHalf;
+        const y0 = archHeight * (1 - u0 * u0);
+        const y1 = archHeight * (1 - u1 * u1);
+        const dz = z1 - z0;
+        const dy = y1 - y0;
+        const segLen = Math.hypot(dz, dy);
+        const rib = new THREE.BoxGeometry(0.62, 0.72, segLen + 0.15);
+        rib.rotateX(-Math.atan2(dy, dz));
+        rib.translate(rx, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+        archParts.push(rib);
+
+        // Vertical hanger struts near the middle span
+        if (s > 0 && s < archSegs && s % 2 === 0 && y0 > 2.2) {
+          const hanger = new THREE.CylinderGeometry(0.08, 0.08, y0, 6);
+          hanger.translate(rx, y0 * 0.5, z0);
+          whiteParts.push(hanger);
+        }
+      }
+    }
+    // Overhead cross-bracing trusses between left & right arch ribs
+    for (const u of [-0.5, -0.25, 0, 0.25, 0.5]) {
+      const bz = u * archSpanHalf;
+      const by = archHeight * (1 - u * u);
+      const strut = new THREE.BoxGeometry(archLat * 2 + 0.4, 0.36, 0.38);
+      strut.translate(0, by, bz);
+      whiteParts.push(strut);
+    }
+    // Color crimson ribs & white cross-bracing via vertex colors
+    const colorizeGeo = (geo, hex) => {
+      const c = new THREE.Color(hex);
+      const count = geo.attributes.position.count;
+      const cols = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        cols[i * 3] = c.r;
+        cols[i * 3 + 1] = c.g;
+        cols[i * 3 + 2] = c.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      return geo;
+    };
+    const allArchGeos = [
+      ...archParts.map((g) => colorizeGeo(g, 0xc82832)),
+      ...whiteParts.map((g) => colorizeGeo(g, 0xf2f4f8)),
+    ];
+    const archGeo = this._trackDisposable(mergeGeometries(allArchGeos));
+    const archMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.36,
+        metalness: 0.62,
+      })
+    );
+    this.archBridges = new THREE.InstancedMesh(archGeo, archMat, this.archCount);
+    this.archBridges.name = 'SteelArchBridges';
+    this.archBridges.frustumCulled = false;
+    this.archBridges.castShadow = Boolean(quality.shadows);
+    this.dynamicGroup.add(this.archBridges);
+    this._archSlots = new Array(this.archCount).fill(null);
+
+    // 13. Wind Farm Ridge (#6 hasWindFarm): tapered tower + nacelle & spinning 3-blade rotor
+    this.windCount = 18;
+    this.windSpacing = this.totalSpan / this.windCount;
+    const wTower = new THREE.CylinderGeometry(0.45, 1.15, 26.0, 10);
+    wTower.translate(0, 13.0, 0);
+    const wNacelle = new THREE.BoxGeometry(1.5, 1.6, 3.8);
+    wNacelle.translate(0, 26.2, -0.4);
+    const windTowerGeo = this._trackDisposable(mergeGeometries([wTower, wNacelle]));
+    const windMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.42, metalness: 0.15 })
+    );
+    this.windTowers = new THREE.InstancedMesh(windTowerGeo, windMat, this.windCount);
+    this.windTowers.name = 'WindTowers';
+    this.windTowers.frustumCulled = false;
+    this.windTowers.castShadow = Boolean(quality.shadows);
+    this.dynamicGroup.add(this.windTowers);
+
+    const wNose = new THREE.ConeGeometry(0.65, 1.6, 8);
+    wNose.rotateX(Math.PI * 0.5);
+    wNose.translate(0, 0, 0.55);
+    const wBlades = [wNose];
+    for (let b = 0; b < 3; b++) {
+      const blade = new THREE.CylinderGeometry(0.08, 0.42, 11.5, 5);
+      blade.scale(1, 1, 0.28);
+      blade.translate(0, 5.75, 0);
+      blade.rotateZ((b * Math.PI * 2) / 3);
+      wBlades.push(blade);
+    }
+    const windRotorGeo = this._trackDisposable(mergeGeometries(wBlades));
+    this.windRotors = new THREE.InstancedMesh(windRotorGeo, windMat, this.windCount);
+    this.windRotors.name = 'WindRotors';
+    this.windRotors.frustumCulled = false;
+    this.dynamicGroup.add(this.windRotors);
+    this._windSlots = new Array(this.windCount).fill(null);
+    this._windTransforms = new Array(this.windCount).fill(null);
+
+    // 14. Cloud Summit (#8): low wispy summit mist planes at high road elevations
+    this.summitMistCount = 12;
+    const mistGeo = this._trackDisposable(new THREE.PlaneGeometry(54, 18));
+    this.summitMistMat = this._trackDisposable(
+      new THREE.MeshBasicMaterial({
+        map: this._cloudTex || null,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true,
+      })
+    );
+    this.summitMistMesh = new THREE.InstancedMesh(mistGeo, this.summitMistMat, this.summitMistCount);
+    this.summitMistMesh.name = 'SummitMist';
+    this.summitMistMesh.frustumCulled = false;
+    this.summitMistMesh.renderOrder = 1;
+    this.dynamicGroup.add(this.summitMistMesh);
+    this._mistSeeds = [];
+    for (let i = 0; i < this.summitMistCount; i++) {
+      this._mistSeeds.push({
+        frac: i / this.summitMistCount,
+        lat: (hash1(i, 201) - 0.5) * 34,
+        yOff: 1.4 + hash1(i, 202) * 3.6,
+        sx: 0.8 + hash1(i, 203) * 0.7,
+        sy: 0.7 + hash1(i, 204) * 0.5,
+        drift: 1.8 + hash1(i, 205) * 2.4,
+      });
+    }
   }
 
   _buildGantries() {
@@ -1428,14 +1625,14 @@ export class InfiniteWorld {
         railRUV.setXY(idx, gv, 1 - j / 3);
       }
 
-      // Right alpine lake strip (4 verts/row, follows curve strictly on right valley side)
+      // Alpine valley & causeway water strip (5 verts/row spanning -88..+88)
       const wv = (z - waterBaseZ) / WATER_TILE_Z;
-      for (let j = 0; j < 4; j++) {
-        const t = j / 3;
-        const lat = lerp(LAKE_INNER_LAT, LAKE_OUTER_LAT, t);
-        const idx = i * 4 + j;
+      const lakeLats = [-88, -14, 0, 14, 88];
+      for (let j = 0; j < 5; j++) {
+        const lat = lakeLats[j];
+        const idx = i * 5 + j;
         lakePos.setXYZ(idx, cx + lat * px, cy + LAKE_OFFSET_Y, z + lat * pz);
-        lakeUV.setXY(idx, t * 3.0, wv);
+        lakeUV.setXY(idx, ((lat + 88) / 176) * 6.0, wv);
       }
 
       // Terrains (left mountainside & right lake valley -> towering peaks)
@@ -1511,6 +1708,24 @@ export class InfiniteWorld {
     r = lerp(r, biome.rock[0] * strata, rockMix);
     g = lerp(g, biome.rock[1] * strata, rockMix);
     b = lerp(b, biome.rock[2] * strata * 1.02, rockMix);
+
+    // #7 Flower Meadow: sweeping lavender purple & rapeseed gold patches across low/medium elevations
+    const { primary, secondary, blend } = getZoneStateAt(z);
+    let flowerWeight = primary.zone === 'flower_meadow' ? 1 - blend : 0;
+    if (secondary.zone === 'flower_meadow') flowerWeight += blend;
+    if (flowerWeight > 0.01 && yOff > -0.4 && yOff < 24) {
+      const altFade = 1.0 - smoothstep(14, 24, yOff);
+      const slopeFade = 1.0 - slopeRock;
+      const patch = Math.sin(z * 0.045 + lat * 0.052) * 0.5 + 0.5;
+      const goldMix = smoothstep(0.32, 0.68, patch);
+      const fr = lerp(0.56, 0.88, goldMix);
+      const fg = lerp(0.36, 0.70, goldMix);
+      const fb = lerp(0.72, 0.18, goldMix);
+      const strength = clamp(flowerWeight * altFade * slopeFade * 0.92, 0, 1);
+      r = lerp(r, fr, strength);
+      g = lerp(g, fg, strength);
+      b = lerp(b, fb, strength);
+    }
 
     // Crisp snow peaks strictly on upper ledges (slides off near-vertical cliffs!)
     const snowStart = 30 + biome.snowShift + n * 8;
@@ -1658,9 +1873,16 @@ export class InfiniteWorld {
       const px = invNorm;
       const pz = -slopeX * invNorm;
 
+      const zoneState = getZoneStateAt(z);
+      const primaryZone = zoneState.primary;
+      const inCanopy = primaryZone.zone === 'canopy_avenue';
       const zone = hash1(slot, 22);
       let lat;
-      if (zone < 0.60) {
+      if (inCanopy) {
+        // #9 Canopy Avenue: pull trees closer to both sides of the road
+        const side = zone < 0.5 ? -1 : 1;
+        lat = side * (11.8 + Math.pow(hash1(slot, 23), 1.35) * 32);
+      } else if (zone < 0.60) {
         // Left mountainside alpine forest (stay clear of highway & high bare snow peaks)
         lat = -(15.0 + Math.pow(hash1(slot, 23), 1.15) * 90);
       } else if (zone < 0.74) {
@@ -1671,9 +1893,12 @@ export class InfiniteWorld {
         lat = 91.0 + Math.pow(hash1(slot, 23), 1.2) * 74;
       }
 
+      const inTunnelSpan =
+        primaryZone.hasTunnel && zoneState.localDist >= 100 && zoneState.localDist <= 380 && Math.abs(lat) < 28;
+      const inCausewayWater = primaryZone.zone === 'lake_causeway' && Math.abs(lat) < 82;
       const yOff = sampleTerrainOffsetY(lat, z);
-      // Skip underwater or extreme rocky snow peak positions cleanly by parking degenerate scale
-      if (yOff < -1.55 || yOff > 44) {
+      // Skip underwater, tunnel interior, or extreme rocky snow peak positions cleanly
+      if (inTunnelSpan || inCausewayWater || yOff < -1.55 || yOff > 44) {
         _mat4.makeScale(0, 0, 0);
         this.pineTrunks.setMatrixAt(idx, _mat4);
         this.pineTier1.setMatrixAt(idx, _mat4);
@@ -1909,6 +2134,249 @@ export class InfiniteWorld {
     }
   }
 
+  _updateInstancedPiers(carZ) {
+    if (!this.pierMesh) return;
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.pierSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.pierSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.pierPairs) + this.pierPairs) % this.pierPairs;
+      if (this._pierSlots[idx] === slot) continue;
+      this._pierSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.pierSpacing;
+      const { primary } = getZoneStateAt(z);
+      if (primary.zone !== 'lake_causeway' && primary.zone !== 'cliffside_drop') {
+        _mat4.makeScale(0, 0, 0);
+        this.pierMesh.setMatrixAt(idx * 2, _mat4);
+        this.pierMesh.setMatrixAt(idx * 2 + 1, _mat4);
+        continue;
+      }
+
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const yaw = Math.atan(slopeX);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+      const latOffset = HALF_ROAD + 0.6;
+
+      _dummy.rotation.order = 'XYZ';
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.scale.set(1, 1, 1);
+
+      _dummy.position.set(cx - latOffset * px, cy - 3.35, z - latOffset * pz);
+      _dummy.updateMatrix();
+      this.pierMesh.setMatrixAt(idx * 2, _dummy.matrix);
+
+      _dummy.position.set(cx + latOffset * px, cy - 3.35, z + latOffset * pz);
+      _dummy.updateMatrix();
+      this.pierMesh.setMatrixAt(idx * 2 + 1, _dummy.matrix);
+    }
+
+    if (dirty) {
+      this.pierMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateInstancedTunnels(carZ) {
+    if (!this.tunnelShells) return;
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.tunnelSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.tunnelSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.tunnelCount) + this.tunnelCount) % this.tunnelCount;
+      if (this._tunnelSlots[idx] === slot) continue;
+      this._tunnelSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.tunnelSpacing;
+      const { primary, localDist } = getZoneStateAt(z);
+      if (!primary.hasTunnel || localDist < 110 || localDist > 370) {
+        _mat4.makeScale(0, 0, 0);
+        this.tunnelShells.setMatrixAt(idx, _mat4);
+        this.tunnelLights.setMatrixAt(idx, _mat4);
+        continue;
+      }
+
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const yaw = Math.atan(roadSlopeX(z));
+      const pitch = -Math.atan(roadSlopeY(z));
+
+      _dummy.rotation.order = 'YXZ';
+      _dummy.rotation.set(pitch, yaw, 0);
+      _dummy.scale.set(1, 1, 1);
+
+      _dummy.position.set(cx, cy - 0.35, z);
+      _dummy.updateMatrix();
+      this.tunnelShells.setMatrixAt(idx, _dummy.matrix);
+
+      _dummy.position.set(cx, cy + 10.35, z);
+      _dummy.updateMatrix();
+      this.tunnelLights.setMatrixAt(idx, _dummy.matrix);
+    }
+
+    if (dirty) {
+      this.tunnelShells.instanceMatrix.needsUpdate = true;
+      this.tunnelLights.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateInstancedArches(carZ) {
+    if (!this.archBridges) return;
+    const minDist = Math.max(140, -(carZ + this.behindDist));
+    const maxDist = Math.max(140, -(carZ - this.aheadDist));
+    const minChunk = Math.max(1, Math.floor((minDist - 140) / 480) + 1);
+    const maxChunk = Math.max(1, Math.floor((maxDist - 140) / 480) + 1);
+    let dirty = false;
+
+    for (let cIdx = minChunk; cIdx <= maxChunk; cIdx++) {
+      const idx = cIdx % this.archCount;
+      if (this._archSlots[idx] === cIdx) continue;
+      this._archSlots[idx] = cIdx;
+      dirty = true;
+
+      const meta = getChunkMeta(cIdx);
+      if (!meta.hasArch) {
+        _mat4.makeScale(0, 0, 0);
+        this.archBridges.setMatrixAt(idx, _mat4);
+        continue;
+      }
+
+      const z = -(140 + (cIdx - 1) * 480 + 240);
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const yaw = Math.atan(roadSlopeX(z));
+      const pitch = -Math.atan(roadSlopeY(z));
+
+      _dummy.position.set(cx, cy - 0.2, z);
+      _dummy.rotation.order = 'YXZ';
+      _dummy.rotation.set(pitch, yaw, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      this.archBridges.setMatrixAt(idx, _dummy.matrix);
+    }
+
+    if (dirty) {
+      this.archBridges.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  _updateInstancedWindFarms(carZ) {
+    if (!this.windTowers || !this.windRotors) return;
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.windSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.windSpacing);
+    let towersDirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.windCount) + this.windCount) % this.windCount;
+      if (this._windSlots[idx] === slot) continue;
+      this._windSlots[idx] = slot;
+      towersDirty = true;
+
+      const z = slot * this.windSpacing + (hash1(slot, 61) - 0.5) * this.windSpacing * 0.5;
+      const { primary } = getZoneStateAt(z);
+      if (!primary.hasWindFarm || primary.zone === 'lake_causeway' || primary.hasTunnel) {
+        this._windTransforms[idx] = null;
+        _mat4.makeScale(0, 0, 0);
+        this.windTowers.setMatrixAt(idx, _mat4);
+        this.windRotors.setMatrixAt(idx, _mat4);
+        continue;
+      }
+
+      const side = hash1(slot, 62) < 0.5 ? -1 : 1;
+      const lat = side * (46 + hash1(slot, 63) * 49);
+      const yOff = sampleTerrainOffsetY(lat, z);
+      if (yOff < 2.0 || yOff > 58) {
+        this._windTransforms[idx] = null;
+        _mat4.makeScale(0, 0, 0);
+        this.windTowers.setMatrixAt(idx, _mat4);
+        this.windRotors.setMatrixAt(idx, _mat4);
+        continue;
+      }
+
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+
+      const wx = cx + lat * px;
+      const wy = cy + yOff - 0.6;
+      const wz = z + lat * pz;
+      const yaw = Math.atan(slopeX) + (hash1(slot, 64) - 0.5) * 0.35;
+      const scale = 0.88 + hash1(slot, 65) * 0.32;
+
+      _dummy.position.set(wx, wy, wz);
+      _dummy.rotation.order = 'YXZ';
+      _dummy.rotation.set(0, yaw, 0);
+      _dummy.scale.set(scale, scale, scale);
+      _dummy.updateMatrix();
+      this.windTowers.setMatrixAt(idx, _dummy.matrix);
+
+      // Hub sits at nacelle tip (local y=26.2, z=1.65)
+      const hubOffX = Math.sin(yaw) * 1.65 * scale;
+      const hubOffZ = Math.cos(yaw) * 1.65 * scale;
+      this._windTransforms[idx] = {
+        x: wx + hubOffX,
+        y: wy + 26.2 * scale,
+        z: wz + hubOffZ,
+        yaw,
+        scale,
+        phase: hash1(slot, 66) * Math.PI * 2,
+        speed: 1.35 + hash1(slot, 67) * 0.85,
+      };
+    }
+
+    if (towersDirty) {
+      this.windTowers.instanceMatrix.needsUpdate = true;
+    }
+
+    // Smoothly spin all active wind turbine rotors around their local forward axis
+    for (let i = 0; i < this.windCount; i++) {
+      const wt = this._windTransforms[i];
+      if (!wt) continue;
+      _dummy.position.set(wt.x, wt.y, wt.z);
+      _dummy.rotation.order = 'YXZ';
+      _dummy.rotation.set(0, wt.yaw, this.elapsed * wt.speed + wt.phase);
+      _dummy.scale.set(wt.scale, wt.scale, wt.scale);
+      _dummy.updateMatrix();
+      this.windRotors.setMatrixAt(i, _dummy.matrix);
+    }
+    this.windRotors.instanceMatrix.needsUpdate = true;
+  }
+
+  _updateSummitMist(carX, carZ) {
+    if (!this.summitMistMesh) return;
+    _dummy.rotation.order = 'YXZ';
+    for (let i = 0; i < this.summitMistCount; i++) {
+      const m = this._mistSeeds[i];
+      const wz = carZ + 35 - m.frac * this.aheadDist * 0.85;
+      const elev = roadElevationY(wz);
+      if (elev <= 4.0) {
+        _mat4.makeScale(0, 0, 0);
+        this.summitMistMesh.setMatrixAt(i, _mat4);
+        continue;
+      }
+      const fade = smoothstep(4.0, 7.5, elev);
+      const driftX = Math.sin(this.elapsed * 0.25 + i * 1.7) * 9.0;
+      const wx = roadCenterX(wz) + m.lat + driftX;
+      const wy = elev + m.yOff;
+      _dummy.position.set(wx, wy, wz);
+      _dummy.rotation.set(0, Math.atan2(carX - wx, carZ - wz), 0);
+      _dummy.scale.set(m.sx * fade, m.sy * fade, 1);
+      _dummy.updateMatrix();
+      this.summitMistMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.summitMistMesh.instanceMatrix.needsUpdate = true;
+  }
+
   _updateClouds(carX, carY, carZ) {
     const spanX = 860;
     const spanZ = 880;
@@ -2070,8 +2538,13 @@ export class InfiniteWorld {
     this._updateInstancedLamps(safeZ);
     this._updateInstancedPines(safeZ);
     this._updateInstancedBoulders(safeZ);
+    this._updateInstancedPiers(safeZ);
+    this._updateInstancedTunnels(safeZ);
+    this._updateInstancedArches(safeZ);
+    this._updateInstancedWindFarms(safeZ);
     this._updateGantries(safeZ);
     this._updateClouds(carX, carY, safeZ);
+    this._updateSummitMist(carX, safeZ);
   }
 
   dispose() {
