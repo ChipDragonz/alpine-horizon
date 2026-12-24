@@ -1239,6 +1239,36 @@ export class InfiniteWorld {
     this.dynamicGroup.add(this.tunnelLights);
     this._tunnelSlots = new Array(this.tunnelCount).fill(null);
 
+    // Towering sheer rock cliff slabs flanking deep_gorge and cliffside_drop
+    this.cliffSpacing = 14;
+    this.cliffPairs = Math.ceil(this.totalSpan / this.cliffSpacing) + 4;
+    const cliffGeo = this._trackDisposable(new THREE.BoxGeometry(11, 46, 17, 2, 5, 2));
+    const cliffPos = cliffGeo.attributes.position;
+    for (let i = 0; i < cliffPos.count; i++) {
+      const vx = cliffPos.getX(i);
+      const vy = cliffPos.getY(i);
+      const vz = cliffPos.getZ(i);
+      const strata = Math.sin(vy * 0.35 + vx * 0.25) * 1.15 + Math.cos(vz * 0.32 + vy * 0.18) * 0.95;
+      cliffPos.setX(i, vx + strata * (vx >= 0 ? 0.65 : 0.95));
+      cliffPos.setZ(i, vz + Math.sin(vy * 0.28 + vx * 0.4) * 0.85);
+    }
+    cliffGeo.computeVertexNormals();
+    const cliffMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.94,
+        metalness: 0.03,
+        flatShading: true,
+      })
+    );
+    this.cliffWalls = new THREE.InstancedMesh(cliffGeo, cliffMat, this.cliffPairs * 2);
+    this.cliffWalls.name = 'SheerCliffWalls';
+    this.cliffWalls.castShadow = true;
+    this.cliffWalls.receiveShadow = true;
+    this.cliffWalls.frustumCulled = false;
+    this.dynamicGroup.add(this.cliffWalls);
+    this._cliffSlots = new Array(this.cliffPairs).fill(null);
+
     // 12. Steel Arch Bridge (#5 hasArch): sleek crimson/white painted steel arch trusses
     this.archCount = 6;
     const archSpanHalf = 26;
@@ -2134,6 +2164,82 @@ export class InfiniteWorld {
     }
   }
 
+  _updateInstancedCliffs(carZ) {
+    if (!this.cliffWalls) return;
+    const minSlot = Math.floor((carZ - this.aheadDist) / this.cliffSpacing);
+    const maxSlot = Math.ceil((carZ + this.behindDist) / this.cliffSpacing);
+    let dirty = false;
+
+    for (let slot = minSlot; slot <= maxSlot; slot++) {
+      const idx = ((slot % this.cliffPairs) + this.cliffPairs) % this.cliffPairs;
+      if (this._cliffSlots[idx] === slot) continue;
+      this._cliffSlots[idx] = slot;
+      dirty = true;
+
+      const z = slot * this.cliffSpacing;
+      const zoneState = getZoneStateAt(z);
+      const { primary, localDist } = zoneState;
+      const isGorge = primary.zone === 'deep_gorge';
+      const isCliffside = primary.zone === 'cliffside_drop';
+      const inTunnelSpan = primary.hasTunnel && localDist >= 95 && localDist <= 385;
+
+      if ((!isGorge && !isCliffside) || inTunnelSpan) {
+        _mat4.makeScale(0, 0, 0);
+        this.cliffWalls.setMatrixAt(idx * 2, _mat4);
+        this.cliffWalls.setMatrixAt(idx * 2 + 1, _mat4);
+        continue;
+      }
+
+      const cx = roadCenterX(z);
+      const cy = roadElevationY(z);
+      const slopeX = roadSlopeX(z);
+      const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+      const px = invNorm;
+      const pz = -slopeX * invNorm;
+      const roadYaw = Math.atan2(-slopeX, 1);
+      const biome = sampleBlendedBiome(Math.max(0, -z), this.forcedBiomeId);
+
+      // Left sheer cliff wall (both deep_gorge and cliffside_drop)
+      const latL = -(14.8 + hash1(slot, 61) * 3.4);
+      const sxL = 0.85 + hash1(slot, 62) * 0.42;
+      const syL = 0.88 + hash1(slot, 63) * 0.56;
+      const szL = 0.96 + hash1(slot, 64) * 0.28;
+      _dummy.rotation.order = 'XYZ';
+      _dummy.position.set(cx + latL * px, cy + 17 * syL - 4, z + latL * pz);
+      _dummy.rotation.set(0, roadYaw + (hash1(slot, 65) - 0.5) * 0.22, (hash1(slot, 66) - 0.5) * 0.08);
+      _dummy.scale.set(sxL, syL, szL);
+      _dummy.updateMatrix();
+      this.cliffWalls.setMatrixAt(idx * 2, _dummy.matrix);
+      const shadeL = 0.72 + hash1(slot, 67) * 0.32;
+      _color.setRGB(biome.rock[0] * shadeL, biome.rock[1] * shadeL, biome.rock[2] * shadeL);
+      this.cliffWalls.setColorAt(idx * 2, _color);
+
+      // Right sheer cliff wall (deep_gorge only; cliffside_drop keeps right side open)
+      if (isGorge) {
+        const latR = 14.8 + hash1(slot, 68) * 3.4;
+        const sxR = 0.85 + hash1(slot, 69) * 0.42;
+        const syR = 0.88 + hash1(slot, 70) * 0.56;
+        const szR = 0.96 + hash1(slot, 71) * 0.28;
+        _dummy.position.set(cx + latR * px, cy + 17 * syR - 4, z + latR * pz);
+        _dummy.rotation.set(0, roadYaw + (hash1(slot, 72) - 0.5) * 0.22, (hash1(slot, 73) - 0.5) * 0.08);
+        _dummy.scale.set(sxR, syR, szR);
+        _dummy.updateMatrix();
+        this.cliffWalls.setMatrixAt(idx * 2 + 1, _dummy.matrix);
+        const shadeR = 0.72 + hash1(slot, 74) * 0.32;
+        _color.setRGB(biome.rock[0] * shadeR, biome.rock[1] * shadeR, biome.rock[2] * shadeR);
+        this.cliffWalls.setColorAt(idx * 2 + 1, _color);
+      } else {
+        _mat4.makeScale(0, 0, 0);
+        this.cliffWalls.setMatrixAt(idx * 2 + 1, _mat4);
+      }
+    }
+
+    if (dirty) {
+      this.cliffWalls.instanceMatrix.needsUpdate = true;
+      if (this.cliffWalls.instanceColor) this.cliffWalls.instanceColor.needsUpdate = true;
+    }
+  }
+
   _updateInstancedPiers(carZ) {
     if (!this.pierMesh) return;
     const minSlot = Math.floor((carZ - this.aheadDist) / this.pierSpacing);
@@ -2475,6 +2581,7 @@ export class InfiniteWorld {
     this._lastSnapZ = null;
     this._lastBiomeKey = '';
     if (this._pineSlots) this._pineSlots.fill(null);
+    if (this._cliffSlots) this._cliffSlots.fill(null);
     if (this._gantries) {
       for (const g of this._gantries) g.slotIdx = null;
     }
@@ -2540,6 +2647,7 @@ export class InfiniteWorld {
     this._updateInstancedBoulders(safeZ);
     this._updateInstancedPiers(safeZ);
     this._updateInstancedTunnels(safeZ);
+    this._updateInstancedCliffs(safeZ);
     this._updateInstancedArches(safeZ);
     this._updateInstancedWindFarms(safeZ);
     this._updateGantries(safeZ);

@@ -385,12 +385,12 @@ function segmentCurveOffsetAndSlope(z) {
     return { x: 0, dx: 0 };
   }
   if (meta.track === 'chicane') {
-    // 3 linked S-curves (sin(PI*u)^2 * sin(3*PI*u)) -> zero position & slope at both ends!
+    // Smooth, driveable 1-cycle S-bend (no violent Z-shaped kinks!)
     const env = Math.sin(Math.PI * u);
-    const wave = Math.sin(3 * Math.PI * u);
+    const wave = Math.sin(2 * Math.PI * u);
     const dEnv = Math.PI * Math.cos(Math.PI * u);
-    const dWave = 3 * Math.PI * Math.cos(3 * Math.PI * u);
-    const amp = meta.amp * 0.62 * meta.dir;
+    const dWave = 2 * Math.PI * Math.cos(2 * Math.PI * u);
+    const amp = meta.amp * 0.36 * meta.dir;
     const x = amp * env * env * wave;
     const du = 1 / activeLen;
     const dxDist = amp * (2 * env * dEnv * wave + env * env * dWave) * du;
@@ -399,7 +399,7 @@ function segmentCurveOffsetAndSlope(z) {
   if (meta.track === 'hairpin') {
     const s = Math.sin(Math.PI * u);
     const c = Math.cos(Math.PI * u);
-    const amp = meta.amp * 1.15 * meta.dir;
+    const amp = meta.amp * 0.62 * meta.dir;
     const x = amp * s * s;
     const dxDist = amp * (2 * Math.PI / activeLen) * s * c;
     return { x, dx: -dxDist };
@@ -407,7 +407,7 @@ function segmentCurveOffsetAndSlope(z) {
   // Sweep
   const s = Math.sin(Math.PI * u);
   const c = Math.cos(Math.PI * u);
-  const amp = meta.amp * 0.55 * meta.dir;
+  const amp = meta.amp * 0.38 * meta.dir;
   const x = amp * s * s;
   const dxDist = amp * (2 * Math.PI / activeLen) * s * c;
   return { x, dx: -dxDist };
@@ -544,11 +544,11 @@ function sampleZoneHeight(zone, lateral, z, ridge, gully, spur) {
   }
 
   if (zone === 'deep_gorge') {
-    // Dramatic steep rocky canyon cliffs rising close on BOTH sides!
-    const shoulder = smoothstep(0, 7, d);
-    const wall = shoulder * (10 + ridge * 18 + gully * 4);
-    const peak = Math.pow(Math.min(1, d / 115), 1.2) * (54 + ridge * 110 + spur * 40);
-    return wall + peak - 0.1;
+    // True sheer vertical rock cliffs rising steeply right beside the highway on BOTH sides!
+    const sheer = smoothstep(0.4, 5.5, d);
+    const wall = sheer * (28 + ridge * 24 + gully * 6);
+    const upper = Math.pow(Math.min(1, d / 95), 1.15) * (42 + ridge * 92 + spur * 34);
+    return wall + upper - 0.1;
   }
 
   if (zone === 'cliffside_drop') {
