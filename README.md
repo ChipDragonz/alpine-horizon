@@ -1,5 +1,7 @@
 # ALPINE HORIZON
 
+**Play Online:** https://chipdragonz.github.io/alpine-horizon/
+
 An infinite procedural 3D highway driving & drifting game built with **Three.js** and **Vite**, featuring a real Draco-compressed **Ferrari 458 Italia** (`.glb`) with an animated racing driver, 2D velocity-vector drift physics, 6 selectable biomes, ridged multifractal alpine terrain, and a minimal Gran Turismo–inspired HUD.
 
 ---
