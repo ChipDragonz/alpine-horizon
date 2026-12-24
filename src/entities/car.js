@@ -185,15 +185,16 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
   bodyRoot.add(driverGroup);
 
   // Load real high-poly Ferrari 458 Italia GLB + baked AO shadow locally from /public
-  const shadowTex = new THREE.TextureLoader().load('/models/ferrari_ao.png');
+  const baseUrl = import.meta.env.BASE_URL || './';
+  const shadowTex = new THREE.TextureLoader().load(`${baseUrl}models/ferrari_ao.png`);
   const dracoLoader = new DRACOLoader();
-  dracoLoader.setDecoderPath('/draco/gltf/');
+  dracoLoader.setDecoderPath(`${baseUrl}draco/gltf/`);
 
   const loader = new GLTFLoader();
   loader.setDRACOLoader(dracoLoader);
 
   loader.load(
-    '/models/ferrari.glb',
+    `${baseUrl}models/ferrari.glb`,
     (gltf) => {
       carModel = gltf.scene.children[0];
 
