@@ -407,7 +407,9 @@ export class CarPhysics {
 
     const groundSpeed = Math.hypot(this.vx, this.vz);
     this.distance += groundSpeed * dt;
-    this.driveTime += dt;
+    if (this.driveTime > 0 || input.gas || groundSpeed > 0.25) {
+      this.driveTime += dt;
+    }
     const kmhNow = this.getSpeedKmh();
     if (kmhNow > this.maxSpeedKmh) this.maxSpeedKmh = kmhNow;
     if (this.drifting) {

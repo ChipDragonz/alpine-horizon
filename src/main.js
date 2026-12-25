@@ -83,6 +83,9 @@ const particles = new ParticleSystem(scene, quality);
 const physics = new CarPhysics();
 
 let currentEnvMap = null;
+let skyCycleTime = 0; // Start on Clear Sky -> Cloudy -> Afternoon -> Sunset -> Moonlight -> Aurora (~8.5 min full cycle!)
+const SKY_CYCLE_ORDER = [0, 1, 2, 3, 4, 5];
+const SKY_PHASE_SEC = 85;
 
 function applyTimePreset(idx) {
   timeIndex = (idx + TIME_PRESETS.length) % TIME_PRESETS.length;
@@ -111,6 +114,10 @@ function applyTimePreset(idx) {
 
   ui.setTimeLabel(p.label, p.id);
   ui.setLightsLabel(headlightsOn);
+  const cyclePosIdx = SKY_CYCLE_ORDER.indexOf(timeIndex);
+  if (cyclePosIdx >= 0) {
+    skyCycleTime = cyclePosIdx * SKY_PHASE_SEC;
+  }
 }
 
 function applyMap(mapId, showToast = true) {
@@ -178,6 +185,8 @@ function restartRun() {
   audio.unlock();
   physics.reset();
   particles.clearSkids?.();
+  applyTimePreset(0);
+  skyCycleTime = 0;
   camFollowAngle = physics.heading;
   camPitchLag = physics.roadPitch;
   camRoll = 0;
@@ -291,9 +300,6 @@ function wrapAngle(a) {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
-let skyCycleTime = 0; // Start on Clear Sky -> Cloudy -> Afternoon -> Sunset -> Moonlight -> Aurora (~8.5 min full cycle!)
-const SKY_CYCLE_ORDER = [0, 1, 2, 3, 4, 5];
-const SKY_PHASE_SEC = 85;
 const tmpSkyColA = new THREE.Color();
 const tmpSkyColB = new THREE.Color();
 let camPitchLag = 0;
@@ -566,8 +572,10 @@ function animate(now) {
     dt,
   });
 
-  // Smooth continuous dynamic Day -> Golden Sunset -> Night -> Dawn sky cycle!
-  if (!paused) skyCycleTime += dt;
+  // Smooth continuous dynamic Day -> Golden Sunset -> Night -> Dawn sky cycle (only ticks while actively driving!)
+  if (activePlay && !physics.crashed && !physics.finished) {
+    skyCycleTime += dt;
+  }
   const totalCycle = SKY_CYCLE_ORDER.length * SKY_PHASE_SEC;
   const cyclePos = (skyCycleTime % totalCycle) / SKY_PHASE_SEC;
   const idxA = Math.floor(cyclePos) % SKY_CYCLE_ORDER.length;
