@@ -240,9 +240,21 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
           wheel.parent.add(steerGroup);
           wheel.position.set(0, 0, 0);
           steerGroup.add(wheel);
-          wheels.push({ spin: wheel, steer: steerGroup, isFront: true });
+          wheels.push({
+            spin: wheel,
+            steer: steerGroup,
+            pivot: steerGroup,
+            basePos: steerGroup.position.clone(),
+            isFront: true,
+          });
         } else {
-          wheels.push({ spin: wheel, steer: null, isFront: false });
+          wheels.push({
+            spin: wheel,
+            steer: null,
+            pivot: wheel,
+            basePos: wheel.position.clone(),
+            isFront: false,
+          });
         }
       }
 
@@ -296,6 +308,7 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
     headlightsOn = true,
     pitch = 0,
     roll = 0,
+    suspensionY = 0,
     dt = 0.016,
   }) {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
@@ -322,9 +335,23 @@ export function createSportsCar(initialPaintHex = 0xb31227) {
     driverHead.rotation.z = steerAngle * 0.18;
     armPivot.rotation.z = steerAngle * 1.15;
 
-    // Subtle chassis weight transfer pitch & roll
-    bodyRoot.rotation.x = pitch * 0.85;
-    bodyRoot.rotation.z = roll * 0.85;
+    // Subtle chassis weight transfer pitch & roll + damped landing shock compression
+    const bp = pitch * 0.85;
+    const br = roll * 0.85;
+    bodyRoot.position.y = suspensionY;
+    bodyRoot.rotation.x = bp;
+    bodyRoot.rotation.z = br;
+
+    // Keep all 4 tires firmly planted at y = 0 while bodyRoot tilts & compresses on its suspension
+    const sinP = Math.sin(bp);
+    const cosP = Math.cos(bp);
+    const sinR = Math.sin(br);
+    const cosR = Math.cos(br);
+    for (const w of wheels) {
+      const targetY = w.basePos.y;
+      const fix = ((targetY - suspensionY - w.basePos.x * sinR) / cosR + w.basePos.z * sinP) / cosP - targetY;
+      w.pivot.position.y = targetY + fix;
+    }
 
     // Headlights
     const hlTarget = headlightsOn ? 1 : 0;

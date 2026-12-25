@@ -154,6 +154,7 @@ export function createUI(callbacks) {
     right: false,
     nitro: false,
     drift: false,
+    tiltSteer: 0,
   };
 
   const keyMap = {
@@ -228,6 +229,110 @@ export function createUI(callbacks) {
   bindHoldButton('gasBtn', 'gas');
   bindHoldButton('brakeBtn', 'drift');
   bindHoldButton('nitroBtn', 'nitro');
+
+  // Optional mobile tilt-to-steer (DeviceOrientationEvent) with iOS 13+ permission & orientation support
+  const tiltBtn = document.getElementById('tiltBtn');
+  const touchLeft = document.getElementById('touchLeft');
+  let tiltEnabled = false;
+  let tiltGotData = false;
+  let tiltCheckTimer = null;
+  let smoothTilt = 0;
+
+  function showUiToast(text) {
+    if (!els.toastArea) return;
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = text;
+    els.toastArea.appendChild(el);
+    if (els.toastArea.children.length > 2) els.toastArea.firstElementChild?.remove();
+    setTimeout(() => {
+      el.classList.add('out');
+      setTimeout(() => el.remove(), 260);
+    }, 1700);
+  }
+
+  function handleDeviceOrientation(e) {
+    if (!tiltEnabled) return;
+    if (e.gamma === null && e.beta === null) return;
+    tiltGotData = true;
+
+    const angle = ((screen.orientation?.angle ?? window.orientation ?? 0) % 360 + 360) % 360;
+    let rawDeg = 0;
+    if (angle === 90) {
+      rawDeg = e.beta ?? 0;
+    } else if (angle === 270) {
+      rawDeg = -(e.beta ?? 0);
+    } else if (angle === 180) {
+      rawDeg = -(e.gamma ?? 0);
+    } else {
+      rawDeg = e.gamma ?? 0;
+    }
+
+    // Deadzone ±2.5° for steady straight driving; full lock at ±22°
+    const deadzone = 2.5;
+    const maxAngle = 22;
+    let norm = 0;
+    if (Math.abs(rawDeg) > deadzone) {
+      const mag = Math.min(1, (Math.abs(rawDeg) - deadzone) / (maxAngle - deadzone));
+      // Tilting left (rawDeg < 0) -> positive steerInput (turn left)
+      norm = -Math.sign(rawDeg) * mag;
+    }
+    smoothTilt += (norm - smoothTilt) * 0.25;
+    input.tiltSteer = smoothTilt;
+  }
+
+  function setTiltActive(on) {
+    tiltEnabled = on;
+    if (tiltCheckTimer) {
+      clearTimeout(tiltCheckTimer);
+      tiltCheckTimer = null;
+    }
+    touchLeft?.classList.toggle('tilt-active', on);
+    tiltBtn?.classList.toggle('active', on);
+    if (tiltBtn) tiltBtn.textContent = on ? 'TILT ON' : 'TILT';
+    if (!on) {
+      smoothTilt = 0;
+      input.tiltSteer = 0;
+      window.removeEventListener('deviceorientation', handleDeviceOrientation);
+      return;
+    }
+    tiltGotData = false;
+    input.left = false;
+    input.right = false;
+    window.addEventListener('deviceorientation', handleDeviceOrientation);
+    tiltCheckTimer = setTimeout(() => {
+      if (tiltEnabled && !tiltGotData) {
+        setTiltActive(false);
+        showUiToast(lang === 'vi' ? 'Không có cảm biến nghiêng (cần HTTPS / đt)' : 'Tilt sensor unavailable (needs HTTPS / mobile)');
+      }
+    }, 1000);
+  }
+
+  tiltBtn?.addEventListener('click', async () => {
+    callbacks.onGesture();
+    if (tiltEnabled) {
+      setTiltActive(false);
+      showUiToast(lang === 'vi' ? 'Đã chuyển về nút bấm' : 'Button steering');
+      return;
+    }
+    if (typeof window.DeviceOrientationEvent === 'undefined') {
+      showUiToast(lang === 'vi' ? 'Thiết bị không hỗ trợ cảm biến nghiêng' : 'Tilt not supported on this device');
+      return;
+    }
+    try {
+      if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== 'granted') {
+          showUiToast(lang === 'vi' ? 'Chưa cấp quyền cảm biến chuyển động' : 'Motion permission denied');
+          return;
+        }
+      }
+      setTiltActive(true);
+      showUiToast(lang === 'vi' ? 'Nghiêng đt trái/phải để lái' : 'Tilt phone left/right to steer');
+    } catch {
+      showUiToast(lang === 'vi' ? 'Không bật được cảm biến nghiêng' : 'Could not enable tilt steering');
+    }
+  });
 
   const toggleLang = () => {
     lang = lang === 'en' ? 'vi' : 'en';

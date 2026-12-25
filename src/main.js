@@ -9,6 +9,8 @@ import {
   getZoneLabel,
   getZoneStateAt,
   getTunnelSpan,
+  roadElevationY,
+  roadSlopeY,
   getBiomeForDistance,
   detectDefaultQuality,
 } from './core/config.js';
@@ -310,12 +312,10 @@ function updateCamera(dt) {
   const driftIntensity = Math.max(0, Math.min(1, physics.driftIntensity ?? (isDrifting ? 1 : 0)));
   const isChase = mode === 'Chase';
 
-  // Steady, crisp FOV — NO distracting camera zoom-out when holding Nitro!
-  const baseFov = 58 + Math.min(4.5, Math.abs(physics.speed) * 0.048);
-  const driftFovBoost = mode === 'Orbit' ? 0 : driftIntensity * (isChase ? 3.2 : 1.8);
-  const targetFov = baseFov + driftFovBoost;
+  // Rock-solid fixed FOV (ZERO zoom-in/out when accelerating, braking, or holding Nitro!)
+  const targetFov = 58;
   if (Math.abs(targetFov - camera.fov) > 0.001) {
-    camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6.5 * dt));
+    camera.fov = targetFov;
     camera.updateProjectionMatrix();
   }
 
@@ -327,25 +327,27 @@ function updateCamera(dt) {
     camRoll += (0 - camRoll) * (1 - Math.exp(-8 * dt));
   }
 
+  car.group.updateMatrixWorld(true);
+
   if (mode === 'Cockpit') {
-    const rightX = Math.cos(h);
-    const rightZ = -Math.sin(h);
-    camera.position.set(
-      x + rightX * localCockpit.x + fx * -localCockpit.z + sx,
-      y + localCockpit.y + sy,
-      z + rightZ * localCockpit.x + fz * -localCockpit.z
-    );
-    camera.lookAt(
-      x + rightX * localCockpit.x + fx * 30,
-      y + 0.96 + Math.sin(physics.roadPitch) * 30,
-      z + rightZ * localCockpit.x + fz * 30
-    );
+    // True chassis-attached Cockpit camera: rotates cleanly with car pitch & heading on hardcore slopes!
+    targetCamPos.set(localCockpit.x, localCockpit.y, localCockpit.z);
+    car.group.localToWorld(targetCamPos);
+    camera.position.set(targetCamPos.x + sx, targetCamPos.y + sy, targetCamPos.z);
+    lookTarget.set(localCockpit.x, localCockpit.y - 0.08, -32);
+    car.group.localToWorld(lookTarget);
+    camera.lookAt(lookTarget);
     return;
   }
 
   if (mode === 'Hood') {
-    camera.position.set(x + fx * 1.38 + sx, y + 1.06 + sy, z + fz * 1.38);
-    camera.lookAt(x + fx * 32, y + 0.90 + Math.sin(physics.roadPitch) * 32, z + fz * 32);
+    // True chassis-attached Hood camera: never sinks into hood/roof on steep uphills or downhills!
+    targetCamPos.set(0, 1.12, -1.25);
+    car.group.localToWorld(targetCamPos);
+    camera.position.set(targetCamPos.x + sx, targetCamPos.y + sy, targetCamPos.z);
+    lookTarget.set(0, 0.94, -34);
+    car.group.localToWorld(lookTarget);
+    camera.lookAt(lookTarget);
     return;
   }
 
@@ -354,12 +356,10 @@ function updateCamera(dt) {
     const dist = started ? 6.4 : 6.1;
     // Frame car slightly right of center on title screen so editorial title breathes on the left!
     const offsetRight = started ? 0 : -1.1;
-    targetCamPos.set(
-      x + Math.sin(orbitAngle) * dist,
-      y + (started ? 2.05 : 1.72),
-      z + Math.cos(orbitAngle) * dist
-    );
-    camera.position.lerp(targetCamPos, Math.min(1, dt * 4));
+    const ox = x + Math.sin(orbitAngle) * dist;
+    const oz = z + Math.cos(orbitAngle) * dist;
+    const oy = Math.max(y + (started ? 2.05 : 1.72), roadElevationY(oz) + 1.15);
+    camera.position.set(ox, oy, oz);
     camera.lookAt(x + offsetRight, y + 0.72, z);
     return;
   }
@@ -382,37 +382,32 @@ function updateCamera(dt) {
   const angleDiff = wrapAngle(targetFollowAngle - camFollowAngle);
   camFollowAngle = wrapAngle(camFollowAngle + angleDiff * (1 - Math.exp(-followRate * dt)));
 
-  // Keep camera distance steady (NO zoom-out when holding Nitro!)
-  const dist = 6.9 + driftIntensity * 0.65;
-  const camHeight = 2.5 + driftIntensity * 0.16 - Math.sin(physics.roadPitch) * 1.5;
-  targetCamPos.set(
-    x + Math.sin(camFollowAngle) * dist,
-    y + camHeight,
-    z + Math.cos(camFollowAngle) * dist
-  );
-  if (snapCameraNow) {
-    // Instant snap at spawn/restart — NEVER drag the camera backward across the map!
-    camera.position.copy(targetCamPos);
-    camPitchLag = physics.roadPitch;
-    snapCameraNow = false;
-  } else {
-    camera.position.lerp(targetCamPos, 1 - Math.exp(-(isDrifting ? 8.6 : 8.2) * dt));
-  }
-  camera.position.x += sx;
-  camera.position.y += sy;
+  // Rigidly lock camera distance directly to car AND sample real road height under camera!
+  // Prevents clipping under the asphalt behind the car on steep downhill drops OR sinking into the car roof!
+  const dist = 6.9;
+  const camX = x + Math.sin(camFollowAngle) * dist;
+  const camZ = z + Math.cos(camFollowAngle) * dist;
+  const roadUnderCam = roadElevationY(camZ);
+  const camY = Math.max(y + 2.45, roadUnderCam + 2.25);
+  camera.position.set(camX + sx, camY + sy, camZ);
+  snapCameraNow = false;
 
-  const lookDist = isDrifting ? 11.5 : 14;
+  const lookDist = 14;
   const lookAngle = isDrifting
     ? wrapAngle(camFollowAngle + wrapAngle(h - camFollowAngle) * 0.35)
     : h;
   const lfx = -Math.sin(lookAngle);
   const lfz = -Math.cos(lookAngle);
-  // Vertical pitch lag makes climbing uphill & plunging downhill over crests genuinely felt!
-  camPitchLag += (physics.roadPitch - camPitchLag) * (1 - Math.exp(-3.2 * dt));
+  const lookZ = z + lfz * lookDist;
+  const roadAhead = roadElevationY(lookZ);
+  camPitchLag = physics.roadPitch;
+  const targetLookY = physics.airborne
+    ? (y - 0.35) * 0.52 + (roadAhead + 0.88) * 0.48
+    : roadAhead + 0.88;
   lookTarget.set(
     x + lfx * lookDist,
-    y + 0.86 + Math.sin(camPitchLag * 0.72 + physics.roadPitch * 0.28) * lookDist,
-    z + lfz * lookDist
+    targetLookY,
+    lookZ
   );
   camera.lookAt(lookTarget);
 
@@ -423,6 +418,12 @@ function updateCamera(dt) {
     camera.rotateZ(camRoll);
   }
 }
+
+const tmpCarNormal = new THREE.Vector3();
+const tmpCarFwd = new THREE.Vector3();
+const tmpCarRight = new THREE.Vector3();
+const tmpCarBack = new THREE.Vector3();
+const tmpCarBasis = new THREE.Matrix4();
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -447,6 +448,18 @@ function animate(now) {
     if (physics.railScrape) {
       particles.emitSparks(physics.railScrape.x, physics.railScrape.y, physics.railScrape.z, 8);
       audio.playImpact(0.32);
+    }
+
+    if (physics.landingEvent) {
+      audio.playImpact(Math.min(0.8, physics.landingEvent.strength * 0.65));
+      if (physics.landingEvent.impactVy > 3.2) {
+        particles.emitSparks(
+          physics.landingEvent.x,
+          physics.landingEvent.y + 0.14,
+          physics.landingEvent.z,
+          Math.min(18, Math.round(physics.landingEvent.impactVy * 2.2))
+        );
+      }
     }
 
     if (physics.crashed) {
@@ -499,10 +512,44 @@ function animate(now) {
     }
   }
 
-  car.group.position.set(physics.x, physics.y, physics.z);
-  car.group.rotation.order = 'YXZ';
-  car.group.rotation.y = physics.heading;
-  car.group.rotation.x = physics.roadPitch;
+  // Snap car height smoothly to never sink below rendered road strip when grounded;
+  // when airborne over a crest, follow exact ballistic height & velocity arc!
+  const roadSegLen = world.segLen || 10;
+  const rz0 = Math.floor(physics.z / roadSegLen) * roadSegLen;
+  const rz1 = rz0 + roadSegLen;
+  const ry0 = roadElevationY(rz0);
+  const ry1 = roadElevationY(rz1);
+  const rFrac = (physics.z - rz0) / roadSegLen;
+  const roadMeshY = ry0 + (ry1 - ry0) * rFrac;
+  const sh = Math.sin(physics.heading);
+  const ch = Math.cos(physics.heading);
+  const activeSlopeY = physics.airborne
+    ? Math.max(-0.55, Math.min(0.55, Math.tan(-physics.roadPitch)))
+    : roadSlopeY(physics.z);
+  tmpCarNormal.set(0, 1, -activeSlopeY).normalize();
+  tmpCarFwd.set(-sh, -ch * activeSlopeY, -ch).normalize();
+  tmpCarRight.crossVectors(tmpCarFwd, tmpCarNormal).normalize();
+  tmpCarBack.copy(tmpCarFwd).negate();
+
+  // Guarantee NO part of the Ferrari (front wheels/bumper OR rear wheels/bumper) ever clips under the road!
+  let minCarY = physics.airborne
+    ? physics.y + 0.004
+    : Math.max(physics.y, roadMeshY) + 0.004;
+  for (const [sBack, clearance] of [
+    [-2.20, -0.10],
+    [-1.16, 0.004],
+    [1.50, 0.004],
+    [2.20, -0.10],
+  ]) {
+    const pz = physics.z + tmpCarBack.z * sBack;
+    const pyOff = tmpCarBack.y * sBack;
+    const reqY = roadElevationY(pz) + clearance - pyOff;
+    if (reqY > minCarY) minCarY = reqY;
+  }
+
+  car.group.position.set(physics.x, minCarY, physics.z);
+  tmpCarBasis.makeBasis(tmpCarRight, tmpCarNormal, tmpCarBack);
+  car.group.quaternion.setFromRotationMatrix(tmpCarBasis);
 
   const { gear, rpmRatio } = physics.getGearAndRpm();
 
@@ -515,6 +562,7 @@ function animate(now) {
     headlightsOn,
     pitch: physics.pitch,
     roll: physics.roll,
+    suspensionY: physics.suspOffset || 0,
     dt,
   });
 
@@ -622,7 +670,7 @@ function animate(now) {
   particles.update(dt, {
     carGroup: car.group,
     carY: physics.y,
-    drifting: activePlay && physics.drifting,
+    drifting: activePlay && physics.drifting && !physics.airborne,
     driftIntensity: activePlay ? (physics.driftIntensity ?? (physics.drifting ? 1 : 0)) : 0,
     nitroActive: activePlay && physics.nitroActive,
     timePresetId: preset.id,

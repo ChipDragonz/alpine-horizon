@@ -591,6 +591,19 @@ button {
 .t-gas { height: 74px; border-color: rgba(255, 255, 255, 0.45); }
 .t-brk { border-color: rgba(225, 29, 46, 0.65); }
 .t-nos { border-color: rgba(34, 211, 238, 0.65); color: var(--cyan); }
+.t-tilt {
+  width: auto;
+  padding: 0 12px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.t-tilt.active {
+  background: rgba(34, 211, 238, 0.28);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.touch-left.tilt-active .t-steer { display: none; }
 
 @media (max-width: 900px) {
   .overlay { padding: 24px 20px 18px; }

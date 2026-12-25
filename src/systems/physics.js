@@ -8,6 +8,9 @@ import {
   roadSlopeY,
 } from '../core/config.js';
 
+const GRAVITY = 9.81;
+// Tuned GT3/GTE-class aerodynamic downforce (~1.02g @ 360 km/h) so crests give realistic ~0.1–2m hops instead of flying 20m high
+const DOWNFORCE_COEFF = 0.001;
 const NORMAL_LAT_GRIP = 15.5;
 const DRIFT_LAT_GRIP = 2.25;
 const DRIFT_MIN_SPEED = 10;
@@ -27,8 +30,12 @@ export class CarPhysics {
     this.z = 0;
     this.x = roadCenterX(0) + 1.8;
     this.y = roadElevationY(0);
+    this.vy = 0;
+    this.airborne = false;
+    this.airTime = 0;
     this.heading = Math.atan(roadSlopeX(0));
     this.roadPitch = -Math.atan(roadSlopeY(0));
+    this.airPitch = this.roadPitch;
     this.vx = 0;
     this.vz = 0;
     this.speed = 0;
@@ -45,6 +52,8 @@ export class CarPhysics {
     this.maxDriftTime = 0;
     this.pitch = 0;
     this.roll = 0;
+    this.suspOffset = 0;
+    this.suspVel = 0;
     this.braking = false;
     this.drifting = false;
     this.nitroActive = false;
@@ -52,6 +61,7 @@ export class CarPhysics {
     this.finished = false;
     this.crashInfo = null;
     this.railScrape = null;
+    this.landingEvent = null;
     this.crashSpin = 0;
     this.shake = 0;
     this.yawRate = 0;
@@ -61,7 +71,13 @@ export class CarPhysics {
   update(input, dt) {
     this.crashInfo = null;
     this.railScrape = null;
+    this.landingEvent = null;
     this.shake = Math.max(0, this.shake - dt * 2.6);
+
+    // Damped spring-damper suspension heave (compresses on landing, rebounds smoothly)
+    const suspAccel = -85 * this.suspOffset - 13 * this.suspVel;
+    this.suspVel += suspAccel * dt;
+    this.suspOffset = clamp(this.suspOffset + this.suspVel * dt, -0.14, 0.06);
 
     if (this.crashed) {
       const worldSpeed = Math.hypot(this.vx, this.vz);
@@ -136,6 +152,85 @@ export class CarPhysics {
       this.nitroHoldTime = Math.max(0, this.nitroHoldTime - dt * 2.8);
     }
 
+    // Real-world ballistic flight when airborne over a crest: zero tire grip, gravity + aero drag only!
+    if (this.airborne) {
+      this.airTime += dt;
+      this.braking = false;
+      this.drifting = false;
+      this.driftIntensity = 0;
+      const airSpeed = Math.hypot(this.vx, this.vz);
+      const dragFactor = Math.max(0.85, 1 - 0.00028 * airSpeed * dt);
+      this.vx *= dragFactor;
+      this.vz *= dragFactor;
+      this.vy -= (GRAVITY + DOWNFORCE_COEFF * airSpeed * airSpeed) * dt;
+      this.yawRate *= Math.exp(-1.1 * dt);
+      this.heading += this.yawRate * dt;
+
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.z += this.vz * dt;
+
+      // Lateral guardrail containment in case an angled takeoff drifts into a rail
+      const cxAir = roadCenterX(this.z);
+      const offAir = this.x - cxAir;
+      if (Math.abs(offAir) > MAX_DRIVE_OFFSET) {
+        const side = Math.sign(offAir);
+        this.x = cxAir + side * (MAX_DRIVE_OFFSET - 0.14);
+        this.vx = -side * Math.max(2.0, Math.abs(this.vx) * 0.35);
+        this.railScrape = { x: this.x + side * 0.9, y: this.y + 0.5, z: this.z };
+        this.shake = Math.max(this.shake, 0.22);
+      }
+
+      const groundY = roadElevationY(this.z);
+      const slopeYNow = roadSlopeY(this.z);
+      const roadVy = slopeYNow * this.vz;
+      // Exact sign: driving toward -Z with vy > 0 (climbing) -> roadPitch > 0 (nose UP!); vy < 0 -> roadPitch < 0 (nose DOWN!)
+      const targetAirPitch = clamp(Math.atan2(this.vy, Math.max(4, Math.abs(this.vz))), -0.48, 0.48);
+      this.airPitch += (targetAirPitch - this.airPitch) * Math.min(1, dt * 7.5);
+      this.roadPitch = this.airPitch;
+
+      // Wheels leave ground -> suspension gently extends to droop limit
+      this.suspOffset += (0.04 - this.suspOffset) * Math.min(1, dt * 4.5);
+
+      if (this.airTime > 0.05 && this.y <= groundY && this.vy <= roadVy) {
+        const impactVy = Math.max(0, roadVy - this.vy);
+        this.y = groundY;
+        this.vy = roadVy;
+        this.airborne = false;
+        this.roadPitch = -Math.atan(slopeYNow);
+        if (this.airTime > 0.08 && impactVy > 0.7) {
+          this.landingEvent = {
+            strength: clamp(impactVy / 9.5, 0.15, 1.0),
+            impactVy,
+            x: this.x,
+            y: groundY,
+            z: this.z,
+          };
+          this.suspVel -= Math.min(2.6, impactVy * 0.32);
+          this.shake = Math.max(this.shake, clamp(impactVy * 0.055, 0.08, 0.45));
+        }
+        this.airTime = 0;
+      } else if (this.y < groundY) {
+        // Keep flush with road tangent during the first 50ms of micro-separation
+        this.y = groundY;
+      }
+
+      const fxA = -Math.sin(this.heading);
+      const fzA = -Math.cos(this.heading);
+      const rxA = Math.cos(this.heading);
+      const rzA = -Math.sin(this.heading);
+      this.speed = this.vx * fxA + this.vz * fzA;
+      this.lateralSpeed = this.vx * rxA + this.vz * rzA;
+      this.slipAngle = Math.atan2(this.lateralSpeed, Math.max(4, Math.abs(this.speed)));
+      this.distance += Math.hypot(this.vx, this.vz) * dt;
+      this.driveTime += dt;
+      const kmhAir = this.getSpeedKmh();
+      if (kmhAir > this.maxSpeedKmh) this.maxSpeedKmh = kmhAir;
+      this.pitch += (0 - this.pitch) * Math.min(1, dt * 4.5);
+      this.roll += (0 - this.roll) * Math.min(1, dt * 4.5);
+      return;
+    }
+
     const driftHeld = Boolean(input.drift && vFwd > DRIFT_MIN_SPEED);
     this.braking = Boolean(input.brake || input.drift);
 
@@ -180,8 +275,9 @@ export class CarPhysics {
 
     vFwd = clamp(vFwd, PHYSICS.reverseMax, PHYSICS.nitroMaxSpeed);
 
-    // Front wheel steering response
-    const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    // Front wheel steering response (keyboard/buttons take priority; mobile tilt provides smooth analog steering)
+    const buttonSteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerInput = buttonSteer !== 0 ? buttonSteer : clamp(input.tiltSteer || 0, -1, 1);
     const speedFactor = 1 / (1 + Math.abs(vFwd) * 0.014);
     const targetSteer = steerInput * PHYSICS.maxSteerAngle * speedFactor;
     this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, PHYSICS.steerSpeed * dt * 2.4);
@@ -272,8 +368,28 @@ export class CarPhysics {
 
     this.x += this.vx * dt;
     this.z += this.vz * dt;
-    this.y = roadElevationY(this.z);
-    this.roadPitch = -Math.atan(roadSlopeY(this.z));
+    const nextGroundY = roadElevationY(this.z);
+    const nextSlopeY = roadSlopeY(this.z);
+    const hStep = 1.0;
+    const d2yDz2 = (roadSlopeY(this.z + hStep) - roadSlopeY(this.z - hStep)) / (2 * hStep);
+    // True normal force N/m = (g + downforce + y'' * vz^2) / sqrt(1 + y'^2).
+    // When centrifugal crest curvature exceeds gravity + Ferrari downforce (N < 0), tires naturally lift off!
+    const downforceAccel = DOWNFORCE_COEFF * (this.vx * this.vx + this.vz * this.vz);
+    const normalAccel = (GRAVITY + downforceAccel + d2yDz2 * this.vz * this.vz) / Math.hypot(1, nextSlopeY);
+    if (normalAccel < -0.15 && this.vz < -25) {
+      this.airborne = true;
+      this.airTime = 0;
+      this.y = nextGroundY;
+      this.vy = nextSlopeY * this.vz;
+      this.airPitch = -Math.atan(nextSlopeY);
+      this.roadPitch = this.airPitch;
+      this.drifting = false;
+      this.driftIntensity = 0;
+    } else {
+      this.y = nextGroundY;
+      this.vy = nextSlopeY * this.vz;
+      this.roadPitch = -Math.atan(nextSlopeY);
+    }
 
     this.speed = vFwd;
     this.lateralSpeed = vLat;

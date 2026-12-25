@@ -3196,21 +3196,12 @@ export class InfiniteWorld {
       const rowHex = parcelGold ? 0xd9b02b : 0x7b58b8;
 
       for (const sIdx of [0, 1]) {
-        const side = sIdx === 0 ? -1 : 1;
-        // Keep terrain vertex-colored flower hills 100% smooth & natural — hide floating boxes!
+        // Keep terrain vertex-colored flower hills 100% smooth & natural — hide floating boxes & flat wall slabs on slopes!
         _mat4.makeScale(0, 0, 0);
         this.flowerRows.setMatrixAt(idx * 2 + sIdx, _mat4);
         _color.setHex(rowHex);
         this.flowerRows.setColorAt(idx * 2 + sIdx, _color);
-
-        const wLat = side * 11.4;
-        const wy = sampleTerrainOffsetY(wLat, z);
-        _dummy.rotation.order = 'XYZ';
-        _dummy.position.set(cx + wLat * px, cy + wy + 0.35, z + wLat * pz);
-        _dummy.rotation.set(0, yaw, 0);
-        _dummy.scale.set(1, 1, 1);
-        _dummy.updateMatrix();
-        this.flowerWalls.setMatrixAt(idx * 2 + sIdx, _dummy.matrix);
+        this.flowerWalls.setMatrixAt(idx * 2 + sIdx, _mat4);
       }
     }
 
