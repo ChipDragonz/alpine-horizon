@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   QUALITY_PRESETS,
   TIME_PRESETS,
@@ -49,13 +54,80 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatio));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = quality.shadows;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 container.appendChild(renderer.domElement);
 
 const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 2500);
+
+// Stages 11 & 12: HDR Post-Processing Composer (Speed Radial Motion Blur + Subtle Bloom + ACES Filmic OutputPass)
+const composerTarget = new THREE.WebGLRenderTarget(
+  window.innerWidth,
+  window.innerHeight,
+  {
+    type: THREE.HalfFloatType,
+    samples: quality.antialias ? 4 : 0,
+  }
+);
+const composer = new EffectComposer(renderer, composerTarget);
+const renderPass = new RenderPass(scene, camera);
+composer.addPass(renderPass);
+
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.20, // subtle glare on headlights, lamps, taillights, sun & wet road highlights
+  0.42,
+  1.08
+);
+composer.addPass(bloomPass);
+
+const SpeedMotionBlurShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uStrength: { value: 0.0 },
+    uCenter: { value: new THREE.Vector2(0.5, 0.52) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uStrength;
+    uniform vec2 uCenter;
+    varying vec2 vUv;
+    void main() {
+      if (uStrength < 0.0005) {
+        gl_FragColor = texture2D(tDiffuse, vUv);
+        return;
+      }
+      vec2 dir = vUv - uCenter;
+      float dist = length(dir);
+      // Keep the Ferrari & central vanishing point tack-sharp; blur only peripheral speed rush!
+      float edgeMask = smoothstep(0.18, 0.68, dist);
+      vec2 stepUv = dir * (uStrength * edgeMask / 8.0);
+      vec3 sum = vec3(0.0);
+      float wSum = 0.0;
+      for (int i = 0; i < 9; i++) {
+        float t = float(i) - 4.0;
+        float w = 1.0 - abs(t) * 0.14;
+        sum += texture2D(tDiffuse, clamp(vUv + stepUv * t, 0.001, 0.999)).rgb * w;
+        wSum += w;
+      }
+      gl_FragColor = vec4(sum / wSum, 1.0);
+    }
+  `,
+};
+const motionBlurPass = new ShaderPass(SpeedMotionBlurShader);
+composer.addPass(motionBlurPass);
+
+const outputPass = new OutputPass();
+composer.addPass(outputPass);
 
 const hemiLight = new THREE.HemisphereLight(0xb0d9ff, 0x3b4e34, 1.25);
 scene.add(hemiLight);
@@ -70,8 +142,9 @@ sunLight.shadow.camera.left = -shadowBound;
 sunLight.shadow.camera.right = shadowBound;
 sunLight.shadow.camera.top = shadowBound;
 sunLight.shadow.camera.bottom = -shadowBound;
-sunLight.shadow.bias = -0.0005;
-sunLight.shadow.normalBias = 0.03;
+sunLight.shadow.bias = -0.00035;
+sunLight.shadow.normalBias = 0.025;
+sunLight.shadow.radius = 2.8;
 scene.add(sunLight, sunLight.target);
 
 const audio = new EngineAudio();
@@ -145,6 +218,9 @@ function applyQuality(nextId) {
     sunLight.shadow.map = null;
   }
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatio));
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.setSize(window.innerWidth, window.innerHeight);
 
   world.rebuildForQuality(quality);
   world.applyTimePreset(TIME_PRESETS[timeIndex]);
@@ -284,6 +360,8 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.setSize(window.innerWidth, window.innerHeight);
 });
 
 const targetCamPos = new THREE.Vector3();
@@ -600,12 +678,18 @@ function animate(now) {
   const tDark = animate._tunnelDark;
 
   world.applyBlendedTime(pA, pB, blendT);
+  // Stage 5: Texel-snapped directional sun shadow frustum eliminates swimming/shimmering soft shadows!
+  const texelSize = (shadowBound * 2) / Math.max(256, quality.shadowMapSize || 1024);
+  const snapSX = Math.round(physics.x / texelSize) * texelSize;
+  const snapSY = Math.round(physics.y / texelSize) * texelSize;
+  const snapSZ = Math.round(physics.z / texelSize) * texelSize;
   sunLight.position.set(
-    physics.x + lerpVal(pA.sunDir[0], pB.sunDir[0]) * 78,
-    physics.y + lerpVal(pA.sunDir[1], pB.sunDir[1]) * 78,
-    physics.z + lerpVal(pA.sunDir[2], pB.sunDir[2]) * 78
+    snapSX + lerpVal(pA.sunDir[0], pB.sunDir[0]) * 78,
+    snapSY + lerpVal(pA.sunDir[1], pB.sunDir[1]) * 78,
+    snapSZ + lerpVal(pA.sunDir[2], pB.sunDir[2]) * 78
   );
-  sunLight.target.position.set(physics.x, physics.y, physics.z);
+  sunLight.target.position.set(snapSX, snapSY, snapSZ);
+  sunLight.target.updateMatrixWorld();
   tmpSkyColA.setHex(pA.sunColor);
   tmpSkyColB.setHex(pB.sunColor);
   sunLight.color.copy(tmpSkyColA).lerp(tmpSkyColB, blendT);
@@ -711,7 +795,23 @@ function animate(now) {
 
   ui.updateMinimap(physics.x, physics.z);
 
-  renderer.render(scene, camera);
+  // Stage 6: Planar reflection pass for ocean / fjord lake (automatically skipped on Low or inside tunnels)
+  world.setTunnelDark(tDark);
+  world.renderPlanarReflection(renderer, camera, physics.z, tDark);
+
+  // Stage 11: Smooth speed-adaptive radial motion blur (sharp center, silky rush on periphery at high speed!)
+  const normSpd = activePlay && !physics.crashed
+    ? Math.max(0, Math.min(1, (Math.abs(physics.speed) - 18) / (PHYSICS.nitroMaxSpeed - 18)))
+    : 0;
+  const targetBlur = normSpd * normSpd * (physics.nitroActive ? 0.032 : 0.019);
+  motionBlurPass.uniforms.uStrength.value +=
+    (targetBlur - motionBlurPass.uniforms.uStrength.value) * (1 - Math.exp(-8.0 * dt));
+
+  // Slightly dial bloom down inside low quality for peak FPS
+  bloomPass.enabled = quality.id !== 'low';
+
+  // Stage 12: Render full HDR pipeline through ACES Filmic OutputPass
+  composer.render();
 }
 
 requestAnimationFrame(animate);

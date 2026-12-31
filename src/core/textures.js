@@ -83,6 +83,71 @@ function periodicFbm(u, v, baseFreqX, baseFreqY, octaves, seed) {
   return sum / norm;
 }
 
+// Multi-octave ridged multifractal noise (sharp geological crests & rock fractures)
+function periodicRidgedFbm(u, v, baseFreqX, baseFreqY, octaves, seed) {
+  let sum = 0;
+  let amp = 0.55;
+  let norm = 0;
+  let fx = baseFreqX;
+  let fy = baseFreqY;
+  for (let i = 0; i < octaves; i++) {
+    const n = periodicValueNoise(u, v, fx, fy, seed + i * 131);
+    const r = 1.0 - Math.abs(n * 2.0 - 1.0);
+    sum += r * r * amp;
+    norm += amp;
+    fx <<= 1;
+    fy <<= 1;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+// Domain-warped fractal noise (organic strata, wet patches, wind-worn stone)
+function periodicDomainWarpFbm(u, v, freqX, freqY, octaves, warpAmt, seed) {
+  const wu = (u + (periodicFbm(u, v, freqX, freqY, 2, seed + 17) - 0.5) * warpAmt + 10) % 1;
+  const wv = (v + (periodicFbm(u, v, freqX, freqY, 2, seed + 53) - 0.5) * warpAmt + 10) % 1;
+  return periodicFbm(wu, wv, freqX, freqY, octaves, seed);
+}
+
+// Sobel tangent-space normal map generator from RGBA height canvas data
+function heightBytesToNormalCanvas(rgbaData, w, h, strength = 2.4, wrapX = true, wrapY = true) {
+  const { canvas, ctx } = makeCanvas(w, h);
+  const out = ctx.createImageData(w, h);
+  const od = out.data;
+
+  const sampleH = (x, y) => {
+    const sx = wrapX ? ((x % w) + w) % w : Math.max(0, Math.min(w - 1, x));
+    const sy = wrapY ? ((y % h) + h) % h : Math.max(0, Math.min(h - 1, y));
+    return rgbaData[(sy * w + sx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, y - 1);
+      const t = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const b = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+      const idx = (y * w + x) * 4;
+      od[idx] = clampByte((-dx * invLen * 0.5 + 0.5) * 255);
+      od[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
+      od[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
+      od[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return canvas;
+}
+
 function finalizeTexture(canvas, opts = {}) {
   const {
     isColor = true,
@@ -199,22 +264,29 @@ export function createAsphaltPBR(maxAniso = 4) {
       const u = x * invSize;
       const idx = (y * size + x) * 4;
 
-      // Seamless multi-scale tarmac mineral aggregate
-      const macro = periodicFbm(u, v, 8, 8, 3, 17);
+      // Seamless multi-scale fractal tarmac mineral aggregate + domain-warped dew/damp patches
+      const macro = periodicDomainWarpFbm(u, v, 8, 8, 4, 0.08, 17);
+      const ridge = periodicRidgedFbm(u, v, 16, 16, 3, 251);
       const med = periodicValueNoise(u, v, 32, 32, 131);
       const fine = hash2Periodic(x, y, size, size, 991);
       const quartz = hash2Periodic(x, y, size, size, 2719);
 
-      // Subtle mineral speckle & aggregate height
-      const grit = (fine - 0.5) * 18 + (med - 0.5) * 12 + (macro - 0.5) * 10;
-      const brightSpeck = quartz > 0.965 ? (quartz - 0.965) * 620 : 0;
+      // Subtle dew/damp sheen patches on asphalt (gives rich glossy reflections under streetlamps & sunset!)
+      const dampNoise = periodicDomainWarpFbm(u, v, 4, 4, 3, 0.14, 619);
+      const roadLaneMask = smoothstep(0.06, 0.12, u) * (1 - smoothstep(0.88, 0.94, u));
+      const dampMask = smoothstep(0.49, 0.72, dampNoise) * roadLaneMask;
 
-      // Base dark cool charcoal mineral tarmac
-      let r = 41 + grit * 0.92 + brightSpeck;
-      let g = 43 + grit * 0.94 + brightSpeck;
-      let b = 47 + grit * 1.00 + brightSpeck * 1.04;
-      let rough = 212 + (fine - 0.5) * 32 + (macro - 0.5) * 24 - brightSpeck * 0.5;
-      let bump = 128 + (fine - 0.5) * 58 + (med - 0.5) * 34 + (macro - 0.5) * 18 + brightSpeck * 0.45;
+      // Subtle mineral speckle & aggregate height
+      const grit = (fine - 0.5) * 18 + (med - 0.5) * 12 + (macro - 0.5) * 11 + (ridge - 0.5) * 7;
+      const brightSpeck = quartz > 0.962 ? (quartz - 0.962) * 680 : 0;
+
+      // Base dark cool charcoal mineral tarmac (slightly richer/darker in damp slick zones)
+      let r = (39 + grit * 0.90 + brightSpeck) * (1 - dampMask * 0.24);
+      let g = (41 + grit * 0.93 + brightSpeck) * (1 - dampMask * 0.22);
+      let b = (46 + grit * 1.00 + brightSpeck * 1.06) * (1 - dampMask * 0.18);
+      let rough = lerp(218 + (fine - 0.5) * 30 + (macro - 0.5) * 26 - brightSpeck * 0.55, 42 + (fine - 0.5) * 16, dampMask);
+      let bump = 128 + (fine - 0.5) * 62 + (med - 0.5) * 36 + (macro - 0.5) * 20 + (ridge - 0.5) * 18 + brightSpeck * 0.5;
+      bump = lerp(bump, 128 + (fine - 0.5) * 12, dampMask * 0.72);
 
       // Subtle longitudinal paving joint down road center & lane dividers
       const paveJoint = Math.exp(-((u - 0.5) * (u - 0.5)) / 0.000018) * 0.35;
@@ -369,11 +441,13 @@ export function createAsphaltPBR(maxAniso = 4) {
   mapCtx.putImageData(mapImg, 0, 0);
   roughCtx.putImageData(roughImg, 0, 0);
   bumpCtx.putImageData(bumpImg, 0, 0);
+  const normalC = heightBytesToNormalCanvas(bData, size, size, 2.2, true, true);
 
   return {
     map: finalizeTexture(mapC, { isColor: true, anisotropy: maxAniso }),
     roughnessMap: finalizeTexture(roughC, { isColor: false, anisotropy: maxAniso }),
     bumpMap: finalizeTexture(bumpC, { isColor: false, anisotropy: maxAniso }),
+    normalMap: finalizeTexture(normalC, { isColor: false, anisotropy: maxAniso }),
   };
 }
 
@@ -413,6 +487,61 @@ export function createTerrainDetailTexture(maxAniso = 4) {
   return finalizeTexture(canvas, { isColor: true, anisotropy: maxAniso });
 }
 
+// Upgraded Terrain PBR bundle: fractal ridged detail albedo + tangent-space normal + roughness
+export function createTerrainPBR(maxAniso = 4) {
+  const size = 512;
+  const { canvas: mapC, ctx: mapCtx } = makeCanvas(size, size);
+  const { canvas: roughC, ctx: roughCtx } = makeCanvas(size, size);
+  const mapImg = mapCtx.createImageData(size, size);
+  const roughImg = roughCtx.createImageData(size, size);
+  const hBytes = new Uint8ClampedArray(size * size * 4);
+  const md = mapImg.data;
+  const rd = roughImg.data;
+  const inv = 1 / size;
+
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const idx = (y * size + x) * 4;
+
+      const strata = periodicDomainWarpFbm(u, v, 2, 10, 4, 0.14, 41);
+      const ridge = periodicRidgedFbm(u, v, 8, 8, 4, 173);
+      const tuft = periodicFbm(u, v, 12, 12, 3, 83);
+      const fine = hash2Periodic(x, y, size, size, 307);
+
+      const lum = 222 + (strata - 0.5) * 38 + (ridge - 0.5) * 34 + (tuft - 0.5) * 28 + (fine - 0.5) * 22;
+      md[idx] = clampByte(lum + (strata - 0.5) * 7);
+      md[idx + 1] = clampByte(lum + (tuft - 0.5) * 5);
+      md[idx + 2] = clampByte(lum - (strata - 0.5) * 6);
+      md[idx + 3] = 255;
+
+      const hVal = clampByte(128 + (strata - 0.5) * 85 + (ridge - 0.5) * 95 + (tuft - 0.5) * 35 + (fine - 0.5) * 26);
+      hBytes[idx] = hVal;
+      hBytes[idx + 1] = hVal;
+      hBytes[idx + 2] = hVal;
+      hBytes[idx + 3] = 255;
+
+      // Cracks slightly rougher, exposed rock ridges slightly smoother/specular
+      const rv = clampByte(226 - (ridge - 0.5) * 44 + (fine - 0.5) * 18);
+      rd[idx] = rv;
+      rd[idx + 1] = rv;
+      rd[idx + 2] = rv;
+      rd[idx + 3] = 255;
+    }
+  }
+
+  mapCtx.putImageData(mapImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+  const normalC = heightBytesToNormalCanvas(hBytes, size, size, 2.8, true, true);
+
+  return {
+    map: finalizeTexture(mapC, { isColor: true, anisotropy: maxAniso }),
+    roughnessMap: finalizeTexture(roughC, { isColor: false, anisotropy: maxAniso }),
+    normalMap: finalizeTexture(normalC, { isColor: false, anisotropy: maxAniso }),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 3. Corrugated Galvanized W-Beam Guardrail PBR (256x128, seamless along X)
 // ---------------------------------------------------------------------------
@@ -422,11 +551,17 @@ export function createGuardrailPBR() {
   const h = 128;
   const { canvas: mapC, ctx: mapCtx } = makeCanvas(w, h);
   const { canvas: bumpC, ctx: bumpCtx } = makeCanvas(w, h);
+  const { canvas: roughC, ctx: roughCtx } = makeCanvas(w, h);
+  const { canvas: metalC, ctx: metalCtx } = makeCanvas(w, h);
 
   const mapImg = mapCtx.createImageData(w, h);
   const bumpImg = bumpCtx.createImageData(w, h);
+  const roughImg = roughCtx.createImageData(w, h);
+  const metalImg = metalCtx.createImageData(w, h);
   const md = mapImg.data;
   const bd = bumpImg.data;
+  const rd = roughImg.data;
+  const mt = metalImg.data;
 
   // Classic W-beam corrugated cross-section across v in [0, 1]
   // Crests near v = 0.25 and v = 0.75, deep center valley at v = 0.50, turned lips at 0.04 & 0.96
@@ -483,11 +618,27 @@ export function createGuardrailPBR() {
       bd[idx + 1] = bv;
       bd[idx + 2] = bv;
       bd[idx + 3] = 255;
+
+      // Calibrated galvanized steel roughness (smooth brushed ridges vs rougher bottom grime) & metalness
+      const dirtFactor = grime * (0.65 + 0.35 * Math.max(0, patina + 0.4));
+      const rv = clampByte(lerp(72 + Math.abs(streak) * 48 + Math.abs(spangle) * 28, 198, dirtFactor));
+      rd[idx] = rv;
+      rd[idx + 1] = rv;
+      rd[idx + 2] = rv;
+      rd[idx + 3] = 255;
+
+      const mv = clampByte(lerp(228 - Math.abs(spangle) * 20, 62, dirtFactor));
+      mt[idx] = mv;
+      mt[idx + 1] = mv;
+      mt[idx + 2] = mv;
+      mt[idx + 3] = 255;
     }
   }
 
   mapCtx.putImageData(mapImg, 0, 0);
   bumpCtx.putImageData(bumpImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+  metalCtx.putImageData(metalImg, 0, 0);
 
   // Crisp galvanized hex mounting & splice bolts in the valley and flange lips
   const bolts = [
@@ -541,9 +692,21 @@ export function createGuardrailPBR() {
     bumpCtx.fill();
   }
 
+  const normalC = heightBytesToNormalCanvas(
+    bumpCtx.getImageData(0, 0, w, h).data,
+    w,
+    h,
+    2.6,
+    true,
+    false
+  );
+
   return {
     map: finalizeTexture(mapC, { isColor: true, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping }),
     bumpMap: finalizeTexture(bumpC, { isColor: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping }),
+    normalMap: finalizeTexture(normalC, { isColor: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping }),
+    roughnessMap: finalizeTexture(roughC, { isColor: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping }),
+    metalnessMap: finalizeTexture(metalC, { isColor: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping }),
   };
 }
 
@@ -1156,6 +1319,50 @@ export function createWaterBumpTexture() {
 
   ctx.putImageData(img, 0, 0);
   return finalizeTexture(canvas, { isColor: false });
+}
+
+// Tangent-space water ripple normal map for planar reflection & ocean specular shimmer
+export function createWaterNormalTexture() {
+  const size = 256;
+  const TWO_PI = Math.PI * 2;
+  const inv = 1 / size;
+  const hBytes = new Uint8ClampedArray(size * size * 4);
+  const waves = [
+    { kx: 2, ky: 3, amp: 0.24, ph: 0.4 },
+    { kx: -3, ky: 2, amp: 0.20, ph: 1.9 },
+    { kx: 4, ky: -1, amp: 0.16, ph: 3.1 },
+    { kx: 1, ky: 5, amp: 0.15, ph: 0.8 },
+    { kx: -5, ky: 4, amp: 0.11, ph: 2.6 },
+    { kx: 7, ky: 3, amp: 0.09, ph: 4.2 },
+    { kx: -4, ky: -7, amp: 0.08, ph: 1.3 },
+    { kx: 9, ky: -6, amp: 0.06, ph: 5.0 },
+    { kx: -11, ky: 5, amp: 0.05, ph: 0.2 },
+    { kx: 6, ky: 11, amp: 0.04, ph: 3.7 },
+  ];
+
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    const av = v * TWO_PI;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const au = u * TWO_PI;
+      const idx = (y * size + x) * 4;
+      let h = 0;
+      for (let i = 0; i < waves.length; i++) {
+        const wv = waves[i];
+        h += Math.sin(au * wv.kx + av * wv.ky + wv.ph) * wv.amp;
+      }
+      const shimmer = (periodicDomainWarpFbm(u, v, 16, 16, 2, 0.08, 709) - 0.5) * 0.30;
+      const val = clampByte(128 + (h * 0.72 + shimmer) * 118);
+      hBytes[idx] = val;
+      hBytes[idx + 1] = val;
+      hBytes[idx + 2] = val;
+      hBytes[idx + 3] = 255;
+    }
+  }
+
+  const normalC = heightBytesToNormalCanvas(hBytes, size, size, 3.0, true, true);
+  return finalizeTexture(normalC, { isColor: false });
 }
 
 // ---------------------------------------------------------------------------

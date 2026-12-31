@@ -25,9 +25,10 @@ import {
 } from '../core/config.js';
 import {
   createAsphaltPBR,
-  createTerrainDetailTexture,
+  createTerrainPBR,
   createGuardrailPBR,
   createWaterBumpTexture,
+  createWaterNormalTexture,
   createCloudTexture,
   createGantrySignTexture,
   createBarkTexture,
@@ -351,8 +352,9 @@ export class InfiniteWorld {
     // Persistent procedural textures shared across quality rebuilds
     this._rawAsphalt = createAsphaltPBR(maxAniso);
     this._rawGuardrail = createGuardrailPBR(maxAniso);
-    this._rawTerrainDetail = createTerrainDetailTexture(maxAniso);
+    this._rawTerrainDetail = createTerrainPBR(maxAniso);
     this._rawWaterBump = createWaterBumpTexture(maxAniso);
+    this._rawWaterNormal = createWaterNormalTexture();
     this._cloudTex = createCloudTexture();
     this._lampPoolTex = createLampPoolTexture();
 
@@ -365,9 +367,13 @@ export class InfiniteWorld {
     this.railRough = this._rawGuardrail?.roughnessMap || null;
     this.railMetal = this._rawGuardrail?.metalnessMap || null;
     this.railBump = this._rawGuardrail?.bumpMap || null;
+    this.railNormal = this._rawGuardrail?.normalMap || null;
 
     this.terrainDetailTex = unwrapTexture(this._rawTerrainDetail, 'map');
+    this.terrainNormalTex = this._rawTerrainDetail?.normalMap || null;
+    this.terrainRoughTex = this._rawTerrainDetail?.roughnessMap || null;
     this.waterBumpTex = unwrapTexture(this._rawWaterBump, 'bumpMap') || unwrapTexture(this._rawWaterBump, 'map');
+    this.waterNormalTex = this._rawWaterNormal || null;
 
     safeRepeat(this.asphaltMap);
     safeRepeat(this.asphaltRough);
@@ -377,12 +383,52 @@ export class InfiniteWorld {
     safeRepeat(this.railRough, true);
     safeRepeat(this.railMetal, true);
     safeRepeat(this.railBump, true);
+    safeRepeat(this.railNormal, true);
     safeRepeat(this.terrainDetailTex);
+    safeRepeat(this.terrainNormalTex);
+    safeRepeat(this.terrainRoughTex);
     safeRepeat(this.waterBumpTex);
+    safeRepeat(this.waterNormalTex);
 
     if (this.terrainDetailTex) {
       this.terrainDetailTex.colorSpace = THREE.SRGBColorSpace;
     }
+
+    // Shared uniforms for Aerial Perspective (Stage 9) & Planar Water Reflection (Stage 6)
+    this._aerialUniforms = {
+      uSunDir: { value: new THREE.Vector3(0.38, 0.62, -0.68).normalize() },
+      uSunScatter: { value: new THREE.Color(0xffe8ba) },
+      uHazeColor: { value: new THREE.Color(0xa6cfff) },
+      uIsNight: { value: 0.0 },
+      uCarY: { value: 6.0 },
+      uTime: { value: 0.0 },
+      uTunnelDark: { value: 0.0 },
+    };
+
+    // Planar reflection render target & mirrored camera for realistic lake/ocean reflections (Stage 6)
+    const reflSize = quality.id === 'low' ? 256 : quality.id === 'medium' ? 384 : 512;
+    this._reflTarget = new THREE.WebGLRenderTarget(reflSize, reflSize, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+    });
+    this._reflCamera = new THREE.PerspectiveCamera();
+    this._reflMatrix = new THREE.Matrix4();
+    this._reflPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this._reflTmpV = new THREE.Vector3();
+    this._reflTmpDir = new THREE.Vector3();
+    this._reflTmpUp = new THREE.Vector3();
+    this._reflTargetPt = new THREE.Vector3();
+    this._waterReflUniforms = {
+      uReflTex: { value: this._reflTarget.texture },
+      uReflMatrix: { value: this._reflMatrix },
+      uReflStrength: { value: 0.72 },
+      uWaterTime: { value: 0.0 },
+      uWaterSunDir: { value: new THREE.Vector3(0.38, 0.62, -0.68).normalize() },
+      uWaterSunColor: { value: new THREE.Color(0xfffaf0) },
+      uWaterActive: { value: 1.0 },
+    };
 
     this._lastSnapZ = null;
     this._lastBiomeKey = '';
@@ -504,37 +550,47 @@ export class InfiniteWorld {
           vec3 dir = normalize(vWorldDir);
           float h = dir.y;
           float up = max(h, 0.0);
+          vec3 sDir = normalize(uSunDir);
+          float mu = dot(dir, sDir);
+          float muPos = max(mu, 0.0001);
 
-          // Rayleigh gradient: Horizon -> Mid -> Zenith
-          float tMid = smoothstep(0.0, 0.34, up);
-          float tZen = smoothstep(0.24, 0.92, up);
-          vec3 sky = mix(uHorizon, uMid, tMid);
-          sky = mix(sky, uZenith, tZen);
+          // Stage 8: Physical Rayleigh + Henyey-Greenstein Mie Atmospheric Scattering
+          // Optical depth grows steeply near horizon (reddening sunlight & deepening sky scatter)
+          float sunElev = clamp(sDir.y, -0.1, 1.0);
+          float twilight = 1.0 - smoothstep(0.05, 0.42, sunElev);
+          float zenithOptical = exp(-up * 2.8);
 
-          // Slightly deeper tone below horizon
+          vec3 rayleighZenith = mix(uZenith, vec3(0.08, 0.16, 0.34), twilight * 0.25);
+          vec3 rayleighHorizon = mix(uHorizon, uSunGlow * vec3(1.12, 0.86, 0.72), twilight * 0.42 * (0.35 + 0.65 * muPos));
+          vec3 sky = mix(rayleighZenith, rayleighHorizon, pow(zenithOptical, 0.78));
+          sky = mix(sky, uMid, smoothstep(0.0, 0.28, up) * (1.0 - smoothstep(0.24, 0.78, up)) * 0.42);
+
           if (h < 0.0) {
-            sky = mix(uHorizon * 0.92, uMid * 0.52, clamp(-h * 3.0, 0.0, 1.0));
+            sky = mix(rayleighHorizon * 0.86, uMid * 0.40, clamp(-h * 3.0, 0.0, 1.0));
           }
 
-          // Mie forward scattering halo around sun/moon
-          vec3 sDir = normalize(uSunDir);
-          float mu = max(dot(dir, sDir), 0.0001);
-          float horizonBand = exp(-abs(h) * 5.2);
-          float mieWide = pow(mu, 5.0) * 0.42 * (0.55 + 0.45 * horizonBand);
-          float mieTight = pow(mu, 36.0) * 0.65;
-          sky += uSunGlow * (mieWide + mieTight) * mix(1.0, 0.36, uIsNight);
+          // Henyey-Greenstein Mie phase function (g = 0.78 forward solar scatter)
+          float g = 0.78;
+          float g2 = g * g;
+          float hgMie = (1.0 - g2) / (4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * g * mu, 0.001), 1.5));
+          float horizonBand = exp(-abs(h) * 4.6);
+          float mieAmount = (hgMie * 0.36 + pow(muPos, 6.0) * 0.26 * (0.5 + 0.5 * horizonBand));
+          sky += uSunGlow * mieAmount * mix(1.0, 0.22, uIsNight);
 
-          // Crisp horizon golden/mist band
-          sky = mix(sky, uHorizon * 1.05, pow(max(1.0 - up, 0.0001), 7.5) * 0.48 * step(-0.08, h));
+          // Atmospheric ozone / horizon mist band
+          sky = mix(sky, rayleighHorizon * 1.06, pow(max(1.0 - up, 0.0001), 7.2) * 0.42 * step(-0.08, h));
 
-          // Distinct realistic visual scale: blazing larger Sun (0.056 + wide corona) vs delicate smaller Moon (0.025)!
+          // Blazing larger Sun with subtle limb-darkening vs delicate smaller crescent Moon
           float sunVis = 1.0 - smoothstep(0.08, 0.72, uIsNight);
           float moonVis = smoothstep(0.28, 0.92, uIsNight);
-          float sunAngle = acos(clamp(dot(dir, sDir), -1.0, 1.0));
+          float sunAngle = acos(clamp(mu, -1.0, 1.0));
           if (sunVis > 0.005) {
-            float disc = smoothstep(0.056, 0.044, sunAngle);
-            float corona = smoothstep(0.28, 0.03, sunAngle) * 0.42;
-            sky += uSunColor * (disc * 2.4 + corona) * sunVis;
+            float discR = 0.052;
+            float normR = clamp(sunAngle / discR, 0.0, 1.0);
+            float limb = pow(max(1.0 - normR * normR, 0.0), 0.35);
+            float disc = smoothstep(discR, discR - 0.008, sunAngle) * (0.65 + 0.35 * limb);
+            float corona = exp(-sunAngle * 9.5) * 0.72 + smoothstep(0.32, 0.03, sunAngle) * 0.28;
+            sky += uSunColor * (disc * 3.1 + corona) * sunVis;
           }
           if (moonVis > 0.005) {
             vec3 mDir = normalize(vec3(-sDir.x * 0.85, max(0.22, sDir.y), sDir.z));
@@ -547,10 +603,10 @@ export class InfiniteWorld {
             float mMu = max(dot(dir, mDir), 0.0001);
             float moonGlow = pow(mMu, 36.0) * 0.22 + smoothstep(0.09, 0.01, mAngle) * 0.16;
             sky += vec3(0.62, 0.76, 1.0) * moonGlow * moonVis;
-            sky += vec3(0.95, 0.98, 1.0) * moonMask * shadow * 1.55 * moonVis;
+            sky += vec3(0.95, 0.98, 1.0) * moonMask * shadow * 1.65 * moonVis;
           }
 
-          // Animated shimmering Aurora Borealis (emerald-teal -> violet-magenta ribbons!)
+          // Animated shimmering Aurora Borealis (emerald-teal -> violet-magenta ribbons)
           if (uAuroraStrength > 0.005 && h > 0.06) {
             vec2 aUV = dir.xz / (h + 0.28);
             float wave1 = sin(aUV.x * 2.4 + uTime * 0.18 + sin(aUV.y * 1.8 - uTime * 0.12) * 1.5);
@@ -571,15 +627,54 @@ export class InfiniteWorld {
             sky += vec3(0.86, 0.92, 1.0) * st * uStarStrength * starFade * 1.25;
           }
 
-          // Subtle high-altitude wispy animated FBM cirrus clouds
-          if (h > 0.02) {
-            vec2 cloudUV = dir.xz / (h + 0.19) * 1.45 + vec2(uTime * 0.008, uTime * 0.0045);
-            float c1 = fbm(cloudUV);
-            float c2 = fbm(cloudUV * 2.2 - vec2(uTime * 0.004, -uTime * 0.006));
-            float wisps = smoothstep(0.49, 0.80, c1 * 0.72 + c2 * 0.28);
-            float cloudFade = smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.68, 0.98, h) * 0.25);
-            vec3 cLit = mix(uCloudColor, uSunGlow * 1.15, pow(mu, 4.0) * 0.45);
-            sky = mix(sky, cLit, wisps * cloudFade * uCloudOpacity * 0.62);
+          // Stage 10: Raymarched Volumetric Clouds (domain-warped fBM + Beer-Lambert + HG silver lining)
+          if (uCloudOpacity > 0.02 && h > 0.025) {
+            float cloudBase = 180.0;
+            float cloudTop = 340.0;
+            float invY = 1.0 / max(dir.y, 0.055);
+            float tMin = cloudBase * invY;
+            float tMax = cloudTop * invY;
+            float tStep = (tMax - tMin) / 10.0;
+            vec2 wind = vec2(uTime * 0.010, uTime * 0.0055);
+            float coverage = mix(0.60, 0.36, clamp(uCloudOpacity, 0.0, 1.0));
+
+            // Henyey-Greenstein silver lining inside cloud deck
+            float cloudHG = (1.0 - 0.52 * 0.52) / (4.0 * 3.14159265 * pow(max(1.0 + 0.52 * 0.52 - 2.0 * 0.52 * mu, 0.01), 1.5));
+            vec3 cAmbient = mix(uCloudColor * 0.54, uMid * 0.52, 0.38);
+            vec3 cDirect = mix(uCloudColor * 1.28, uSunGlow * 1.35, 0.45 + twilight * 0.35);
+
+            float transmittance = 1.0;
+            vec3 cloudLight = vec3(0.0);
+            float jitter = hash21(dir.xz * 213.7 + uTime * 0.01) * tStep;
+
+            for (int i = 0; i < 10; i++) {
+              float t = tMin + (float(i) + 0.25) * tStep + jitter * 0.45;
+              vec3 p = dir * t;
+              float hNorm = clamp((p.y - cloudBase) / (cloudTop - cloudBase), 0.0, 1.0);
+              float shape = smoothstep(0.0, 0.26, hNorm) * (1.0 - smoothstep(0.55, 1.0, hNorm));
+              vec2 uv = p.xz * 0.0019 + wind;
+              float warp = fbm(uv * 0.65 - wind * 0.4);
+              float n = fbm(uv + vec2(warp * 0.28, -warp * 0.22));
+              float dens = smoothstep(coverage, coverage + 0.28, n) * shape;
+
+              if (dens > 0.008) {
+                // Cheap single-tap sunward self-shadowing sample for volumetric underbelly contrast
+                vec2 sUv = uv + sDir.xz * 0.14;
+                float sDens = smoothstep(coverage, coverage + 0.32, fbm(sUv));
+                float lightEnergy = exp(-sDens * 2.2);
+                float silver = cloudHG * exp(-dens * 1.6) * 1.4;
+                vec3 sampleCol = mix(cAmbient * (0.68 + 0.32 * hNorm), cDirect, clamp(lightEnergy * (0.65 + 0.35 * hNorm) + silver * mix(0.6, 0.15, uIsNight), 0.0, 1.4));
+
+                float alpha = 1.0 - exp(-dens * 1.15);
+                cloudLight += sampleCol * alpha * transmittance;
+                transmittance *= (1.0 - alpha);
+                if (transmittance < 0.04) break;
+              }
+            }
+
+            float horizonFade = smoothstep(0.025, 0.16, h) * (1.0 - smoothstep(0.75, 0.99, h) * 0.18);
+            float cloudAmt = (1.0 - transmittance) * horizonFade * min(1.0, uCloudOpacity * 1.18);
+            sky = sky * (1.0 - cloudAmt) + cloudLight * horizonFade * min(1.0, uCloudOpacity * 1.18);
           }
 
           gl_FragColor = vec4(sky, 1.0);
@@ -647,6 +742,7 @@ export class InfiniteWorld {
       side: THREE.DoubleSide,
       fog: true,
     });
+    this._patchAerialPerspective(mat, 'horizon_aerial_v1');
 
     this.horizonRing = new THREE.Mesh(geo, mat);
     this.horizonRing.name = 'HorizonMountainRing';
@@ -679,26 +775,92 @@ export class InfiniteWorld {
     colAttr.needsUpdate = true;
   }
 
+  // Stage 9: Sun-direction & height-aware Aerial Perspective fog injection
+  _patchAerialPerspective(mat, cacheKey) {
+    const au = this._aerialUniforms;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSunDirAP = au.uSunDir;
+      shader.uniforms.uSunScatterAP = au.uSunScatter;
+      shader.uniforms.uHazeColorAP = au.uHazeColor;
+      shader.uniforms.uIsNightAP = au.uIsNight;
+      shader.uniforms.uCarYAP = au.uCarY;
+      shader.uniforms.uTunnelDarkAP = au.uTunnelDark;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vAPWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vec4 apWp = vec4( transformed, 1.0 );
+           #ifdef USE_INSTANCING
+             apWp = instanceMatrix * apWp;
+           #endif
+           apWp = modelMatrix * apWp;
+           vAPWorldPos = apWp.xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform vec3 uSunDirAP;
+           uniform vec3 uSunScatterAP;
+           uniform vec3 uHazeColorAP;
+           uniform float uIsNightAP;
+           uniform float uCarYAP;
+           uniform float uTunnelDarkAP;
+           varying vec3 vAPWorldPos;`
+        )
+        .replace(
+          '#include <fog_fragment>',
+          `#ifdef USE_FOG
+             vec3 apRay = vAPWorldPos - cameraPosition;
+             float apDist = length(apRay);
+             vec3 apDir = apRay / max(apDist, 0.001);
+             float apSunDot = max(dot(apDir, normalize(uSunDirAP)), 0.0);
+             float altDrop = clamp((vAPWorldPos.y - uCarYAP) * 0.011, -0.5, 1.2);
+             float heightAtten = exp(-max(0.0, altDrop) * 0.72);
+             float densityScale = mix(heightAtten, 1.0, uTunnelDarkAP);
+             float fogFactor = 1.0 - exp(-fogDensity * fogDensity * apDist * apDist * densityScale);
+             vec3 baseHaze = mix(fogColor, uHazeColorAP, (1.0 - uIsNightAP) * (1.0 - uTunnelDarkAP) * 0.42);
+             vec3 sunTint = mix(baseHaze, uSunScatterAP, pow(apSunDot, 4.0) * (1.0 - uIsNightAP) * (1.0 - uTunnelDarkAP) * 0.56);
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, sunTint, clamp(fogFactor, 0.0, 1.0));
+           #endif`
+        );
+    };
+  }
+
   _buildMaterials() {
     this.roadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.asphaltMap || null,
       roughnessMap: this.asphaltRough || null,
       bumpMap: this.asphaltBump || null,
-      bumpScale: 0.03,
+      bumpScale: 0.02,
       normalMap: this.asphaltNormal || null,
-      roughness: this.asphaltRough ? 1.0 : 0.86,
-      metalness: 0.04,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: this.asphaltRough ? 1.0 : 0.78,
+      metalness: 0.08,
+      envMapIntensity: 1.75,
       side: THREE.DoubleSide,
     });
+    this._patchAerialPerspective(this.roadMat, 'road_aerial_v1');
 
     this.shoulderMat = new THREE.MeshStandardMaterial({
       color: 0x9ca4ad,
       map: this.terrainDetailTex || null,
-      roughness: 0.92,
-      metalness: 0.03,
+      normalMap: this.terrainNormalTex || null,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.90,
+      metalness: 0.04,
       side: THREE.DoubleSide,
     });
+    this._patchAerialPerspective(this.shoulderMat, 'shoulder_aerial_v1');
 
     this.railMat = new THREE.MeshStandardMaterial({
       color: this.railMap ? 0xffffff : 0xc6cdd6,
@@ -706,11 +868,15 @@ export class InfiniteWorld {
       roughnessMap: this.railRough || null,
       metalnessMap: this.railMetal || null,
       bumpMap: this.railBump || null,
-      bumpScale: 0.04,
-      roughness: this.railRough ? 1.0 : 0.36,
-      metalness: this.railMetal ? 1.0 : 0.68,
+      bumpScale: 0.03,
+      normalMap: this.railNormal || null,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: this.railRough ? 1.0 : 0.34,
+      metalness: this.railMetal ? 1.0 : 0.82,
+      envMapIntensity: 1.45,
       side: THREE.DoubleSide,
     });
+    this._patchAerialPerspective(this.railMat, 'rail_aerial_v1');
 
     this.postMat = new THREE.MeshStandardMaterial({
       color: 0x76808c,
@@ -758,28 +924,177 @@ export class InfiniteWorld {
       side: THREE.DoubleSide,
     });
 
+    // Stage 3: Terrain PBR + Normal Map + GLSL World-Space Slope Blending + Aerial Perspective
     this.terrainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       map: this.terrainDetailTex || null,
-      bumpMap: this.terrainDetailTex || null,
-      bumpScale: 1.25,
-      roughness: 0.94,
+      normalMap: this.terrainNormalTex || null,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: this.terrainRoughTex || null,
+      roughness: this.terrainRoughTex ? 1.0 : 0.92,
       metalness: 0.02,
       side: THREE.DoubleSide,
     });
+    const auTer = this._aerialUniforms;
+    this.terrainMat.customProgramCacheKey = () => 'terrain_slope_aerial_v1';
+    this.terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSunDirAP = auTer.uSunDir;
+      shader.uniforms.uSunScatterAP = auTer.uSunScatter;
+      shader.uniforms.uHazeColorAP = auTer.uHazeColor;
+      shader.uniforms.uIsNightAP = auTer.uIsNight;
+      shader.uniforms.uCarYAP = auTer.uCarY;
+      shader.uniforms.uTunnelDarkAP = auTer.uTunnelDark;
 
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vTerWorldPos;
+           varying vec3 vTerWorldNorm;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vec4 terWp = modelMatrix * vec4( transformed, 1.0 );
+           vTerWorldPos = terWp.xyz;
+           vTerWorldNorm = normalize( mat3( modelMatrix ) * objectNormal );`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform vec3 uSunDirAP;
+           uniform vec3 uSunScatterAP;
+           uniform vec3 uHazeColorAP;
+           uniform float uIsNightAP;
+           uniform float uCarYAP;
+           uniform float uTunnelDarkAP;
+           varying vec3 vTerWorldPos;
+           varying vec3 vTerWorldNorm;
+
+           float terHash(vec2 p) {
+             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+           }
+           float terNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(terHash(i), terHash(i + vec2(1.0, 0.0)), f.x),
+               mix(terHash(i + vec2(0.0, 1.0)), terHash(i + vec2(1.0, 1.0)), f.x),
+               f.y
+             );
+           }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           // True world-space slope blending: flat grass -> scree -> stratified rock cliffs -> snow caps
+           float slopeUp = clamp(abs(normalize(vTerWorldNorm).y), 0.0, 1.0);
+           float nMacro = terNoise(vTerWorldPos.xz * 0.032);
+           float nStrata = sin(vTerWorldPos.y * 0.58 + nMacro * 3.8) * 0.5 + 0.5;
+           float rockMask = 1.0 - smoothstep(0.56, 0.84, slopeUp + (nMacro - 0.5) * 0.14);
+           vec3 cliffCol = mix(vec3(0.14, 0.15, 0.17), vec3(0.32, 0.30, 0.28), nStrata * 0.7 + nMacro * 0.3);
+           diffuseColor.rgb = mix(diffuseColor.rgb, cliffCol, rockMask * 0.78);
+           float highSnow = smoothstep(82.0, 138.0, vTerWorldPos.y - (1.0 - slopeUp) * 32.0 + nMacro * 18.0) * smoothstep(0.52, 0.78, slopeUp);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.89, 0.96), highSnow * 0.72);`
+        )
+        .replace(
+          '#include <fog_fragment>',
+          `#ifdef USE_FOG
+             vec3 apRay = vTerWorldPos - cameraPosition;
+             float apDist = length(apRay);
+             vec3 apDir = apRay / max(apDist, 0.001);
+             float apSunDot = max(dot(apDir, normalize(uSunDirAP)), 0.0);
+             float altDrop = clamp((vTerWorldPos.y - uCarYAP) * 0.011, -0.5, 1.2);
+             float densityScale = mix(exp(-max(0.0, altDrop) * 0.72), 1.0, uTunnelDarkAP);
+             float fogFactor = 1.0 - exp(-fogDensity * fogDensity * apDist * apDist * densityScale);
+             vec3 baseHaze = mix(fogColor, uHazeColorAP, (1.0 - uIsNightAP) * (1.0 - uTunnelDarkAP) * 0.42);
+             vec3 sunTint = mix(baseHaze, uSunScatterAP, pow(apSunDot, 4.0) * (1.0 - uIsNightAP) * (1.0 - uTunnelDarkAP) * 0.56);
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, sunTint, clamp(fogFactor, 0.0, 1.0));
+           #endif`
+        );
+    };
+
+    // Stage 6: Lake / Ocean Water with Tangent-Space Normal Map + Real-Time Planar Reflection & Fresnel
     this.lakeMat = new THREE.MeshStandardMaterial({
-      color: 0x1091db,
+      color: 0x0b6fa8,
       bumpMap: this.waterBumpTex || null,
-      bumpScale: 0.36,
-      roughness: 0.14,
-      metalness: 0.32,
+      bumpScale: 0.14,
+      normalMap: this.waterNormalTex || null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.08,
+      metalness: 0.18,
       envMapIntensity: 1.45,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       side: THREE.DoubleSide,
     });
+    const wrU = this._waterReflUniforms;
+    const auW = this._aerialUniforms;
+    this.lakeMat.customProgramCacheKey = () => 'lake_planar_refl_v1';
+    this.lakeMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uReflTex = wrU.uReflTex;
+      shader.uniforms.uReflMatrix = wrU.uReflMatrix;
+      shader.uniforms.uReflStrength = wrU.uReflStrength;
+      shader.uniforms.uWaterTime = wrU.uWaterTime;
+      shader.uniforms.uWaterActive = wrU.uWaterActive;
+      shader.uniforms.uSunDirAP = auW.uSunDir;
+      shader.uniforms.uSunScatterAP = auW.uSunScatter;
+      shader.uniforms.uHazeColorAP = auW.uHazeColor;
+      shader.uniforms.uIsNightAP = auW.uIsNight;
+      shader.uniforms.uCarYAP = auW.uCarY;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform mat4 uReflMatrix;
+           varying vec4 vReflCoord;
+           varying vec3 vWaterWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vec4 wWp = modelMatrix * vec4( transformed, 1.0 );
+           vWaterWorldPos = wWp.xyz;
+           vReflCoord = uReflMatrix * wWp;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform sampler2D uReflTex;
+           uniform float uReflStrength;
+           uniform float uWaterTime;
+           uniform float uWaterActive;
+           uniform vec3 uSunDirAP;
+           uniform vec3 uSunScatterAP;
+           uniform vec3 uHazeColorAP;
+           uniform float uIsNightAP;
+           uniform float uCarYAP;
+           varying vec4 vReflCoord;
+           varying vec3 vWaterWorldPos;`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `if (uWaterActive > 0.5 && vReflCoord.w > 0.0) {
+             vec2 rUV = vReflCoord.xy / vReflCoord.w;
+             float w1 = sin(vWaterWorldPos.x * 0.24 + uWaterTime * 1.4 + vWaterWorldPos.z * 0.14);
+             float w2 = cos(vWaterWorldPos.z * 0.31 - uWaterTime * 1.9 + vWaterWorldPos.x * 0.12);
+             rUV += vec2(w1 * 0.012, w2 * 0.008);
+             rUV = clamp(rUV, 0.002, 0.998);
+             vec3 reflCol = texture2D(uReflTex, rUV).rgb;
+             vec3 viewVec = normalize(cameraPosition - vWaterWorldPos);
+             float fresnel = 0.04 + 0.96 * pow(1.0 - max(viewVec.y, 0.0), 4.0);
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, clamp(fresnel * uReflStrength, 0.0, 0.88));
+           }
+           #include <dithering_fragment>`
+        );
+    };
 
     this.barkTex = createBarkTexture();
     this.pineBoughTex = createPineBoughTexture();
@@ -992,6 +1307,51 @@ export class InfiniteWorld {
     this.reflectorR.name = 'ReflectorsRight';
     this.reflectorR.frustumCulled = false;
     this.dynamicGroup.add(this.reflectorR);
+
+    // Stage 4: GPU-Instanced yellow-black chevron curve warning signs on sharp bends
+    const chevCanvas = document.createElement('canvas');
+    chevCanvas.width = 128;
+    chevCanvas.height = 128;
+    const cCtx = chevCanvas.getContext('2d');
+    cCtx.fillStyle = '#181a1f';
+    cCtx.fillRect(0, 0, 128, 128);
+    cCtx.strokeStyle = '#facc15';
+    cCtx.lineWidth = 24;
+    cCtx.lineCap = 'square';
+    cCtx.beginPath();
+    cCtx.moveTo(42, 18);
+    cCtx.lineTo(94, 64);
+    cCtx.lineTo(42, 110);
+    cCtx.stroke();
+    cCtx.strokeStyle = '#eab308';
+    cCtx.lineWidth = 5;
+    cCtx.strokeRect(3, 3, 122, 122);
+    const chevTex = new THREE.CanvasTexture(chevCanvas);
+    chevTex.colorSpace = THREE.SRGBColorSpace;
+    const chevGeo = this._trackDisposable(new THREE.BoxGeometry(0.95, 0.95, 0.08));
+    const chevMat = this._trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: chevTex,
+        emissive: 0xd99b00,
+        emissiveMap: chevTex,
+        emissiveIntensity: 0.65,
+        roughness: 0.35,
+        metalness: 0.25,
+      })
+    );
+    this.chevronSpacing = 18;
+    this.chevronCount = Math.ceil(this.totalSpan / this.chevronSpacing) + 2;
+    this.chevronMesh = new THREE.InstancedMesh(chevGeo, chevMat, this.chevronCount);
+    this.chevronMesh.name = 'CurveChevronSigns';
+    this.chevronMesh.frustumCulled = false;
+    _mat4.makeScale(0, 0, 0);
+    for (let i = 0; i < this.chevronCount; i++) {
+      this.chevronMesh.setMatrixAt(i, _mat4);
+    }
+    this.chevronMesh.instanceMatrix.needsUpdate = true;
+    this.dynamicGroup.add(this.chevronMesh);
+    this._chevronSlots = new Array(this.chevronCount).fill(null);
+    this._chevronMat = chevMat;
 
     this._postSlots = new Array(postPairs).fill(null);
 
@@ -2267,6 +2627,46 @@ export class InfiniteWorld {
       this.reflectorL.instanceMatrix.needsUpdate = true;
       this.reflectorR.instanceMatrix.needsUpdate = true;
     }
+
+    // GPU-instanced chevron curve warning signs along sharp bends
+    if (this.chevronMesh) {
+      const cMin = Math.floor((carZ - this.aheadDist) / this.chevronSpacing);
+      const cMax = Math.ceil((carZ + this.behindDist) / this.chevronSpacing);
+      let cDirty = false;
+      for (let slot = cMin; slot <= cMax; slot++) {
+        const idx = ((slot % this.chevronCount) + this.chevronCount) % this.chevronCount;
+        if (this._chevronSlots[idx] === slot) continue;
+        this._chevronSlots[idx] = slot;
+        cDirty = true;
+
+        const z = slot * this.chevronSpacing;
+        const curv = (roadSlopeX(z - 4) - roadSlopeX(z + 4)) / 8;
+        const zState = getZoneStateAt(z);
+        const tSpan = getTunnelSpan(zState.primary.idx);
+        const inTun = tSpan.active && zState.localDist >= tSpan.start - 6 && zState.localDist <= tSpan.end + 6;
+        if (Math.abs(curv) < 0.0085 || inTun) {
+          _mat4.makeScale(0, 0, 0);
+          this.chevronMesh.setMatrixAt(idx, _mat4);
+          continue;
+        }
+        // Place on outside of curve, facing approaching traffic
+        const side = curv > 0 ? 1 : -1;
+        const cx = roadCenterX(z);
+        const cy = roadElevationY(z);
+        const slopeX = roadSlopeX(z);
+        const yaw = Math.atan(slopeX);
+        const invNorm = 1 / Math.sqrt(1 + slopeX * slopeX);
+        const lat = side * (GUARDRAIL_X + 0.65);
+        _dummy.position.set(cx + lat * invNorm, cy + 1.38, z - lat * slopeX * invNorm);
+        _dummy.rotation.order = 'XYZ';
+        // Face player driving in -Z; flip horizontally when curve turns left so arrow points correctly
+        _dummy.rotation.set(0, yaw + (curv > 0 ? Math.PI : 0), 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        this.chevronMesh.setMatrixAt(idx, _dummy.matrix);
+      }
+      if (cDirty) this.chevronMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   _updateInstancedLamps(carZ) {
@@ -3319,17 +3719,22 @@ export class InfiniteWorld {
       _dummy.updateMatrix();
       this.cloudsMesh.setMatrixAt(i, _dummy.matrix);
     }
+    // Old flat billboard cloud blobs hidden — replaced by Stage 10 raymarched volumetric clouds in SkyDome!
+    if (this.cloudsMesh) this.cloudsMesh.visible = false;
     this.cloudsMesh.instanceMatrix.needsUpdate = true;
   }
 
   _syncLightingGlow() {
     const id = this.timePreset?.id || 'day';
-    const isDark = id === 'night';
-    const isTwilight = id === 'dawn' || id === 'golden';
+    const isDark = id === 'night' || id === 'aurora';
+    const isTwilight = id === 'dawn' || id === 'golden' || id === 'afternoon';
     const refMult = isDark ? 1.85 : isTwilight ? 1.35 : 0.65;
 
     this.reflectorAmberMat.emissiveIntensity = 1.15 * refMult;
     this.reflectorWhiteMat.emissiveIntensity = 1.0 * refMult;
+    if (this._chevronMat) {
+      this._chevronMat.emissiveIntensity = isDark ? 1.45 : isTwilight ? 0.95 : 0.35;
+    }
 
     if (this.lampsOn) {
       this.lampBulbMat.emissiveIntensity = isDark ? 3.2 : isTwilight ? 2.1 : 1.15;
@@ -3475,6 +3880,16 @@ export class InfiniteWorld {
     // Smoothly track distant mountain ring so it NEVER bobs up/down wildly at 360 km/h!
     this.skyUniforms.uTime.value = this.elapsed;
     this.skyDome.position.set(carX, carY, safeZ);
+    // Sync Aerial Perspective & Planar Reflection uniforms
+    this._aerialUniforms.uSunDir.value.copy(this.skyUniforms.uSunDir.value);
+    this._aerialUniforms.uSunScatter.value.copy(this.skyUniforms.uSunGlow.value);
+    this._aerialUniforms.uHazeColor.value.copy(this.skyUniforms.uHorizon.value);
+    this._aerialUniforms.uIsNight.value = this.skyUniforms.uIsNight.value;
+    this._aerialUniforms.uCarY.value = carY;
+    this._aerialUniforms.uTime.value = this.elapsed;
+    this._waterReflUniforms.uWaterTime.value = this.elapsed;
+    this._waterReflUniforms.uWaterSunDir.value.copy(this.skyUniforms.uSunDir.value);
+    this._waterReflUniforms.uWaterSunColor.value.copy(this.skyUniforms.uSunColor.value);
     const zStateNow = getZoneStateAt(safeZ);
     const flatNow = zStateNow.primary.zone === 'flower_meadow' || zStateNow.primary.zone === 'lake_causeway';
     const flatNext = zStateNow.secondary.zone === 'flower_meadow' || zStateNow.secondary.zone === 'lake_causeway';
@@ -3496,10 +3911,14 @@ export class InfiniteWorld {
       this._updateHorizonColors(safeDist);
     }
 
-    // Gentle animated water ripples
+    // Gentle animated water ripples (bump + normal)
     if (this.waterBumpTex) {
       this.waterBumpTex.offset.x = (this.waterBumpTex.offset.x + safeDt * 0.022) % 1;
       this.waterBumpTex.offset.y = (this.waterBumpTex.offset.y + safeDt * 0.048) % 1;
+    }
+    if (this.waterNormalTex) {
+      this.waterNormalTex.offset.x = (this.waterNormalTex.offset.x + safeDt * 0.020) % 1;
+      this.waterNormalTex.offset.y = (this.waterNormalTex.offset.y + safeDt * 0.045) % 1;
     }
 
     // Shift terrain/road/rail/lake ribbons only when crossing a segment boundary
@@ -3563,13 +3982,98 @@ export class InfiniteWorld {
     }
   }
 
+  setTunnelDark(tDark) {
+    if (this._aerialUniforms) {
+      this._aerialUniforms.uTunnelDark.value = Math.max(0, Math.min(1, tDark || 0));
+    }
+  }
+
+  // Stage 6: Real-time Planar Reflection render pass for ocean / fjord lake surfaces
+  renderPlanarReflection(renderer, camera, carZ, tunnelDark = 0) {
+    if (!this._reflTarget || !this.lakeMesh || !this.quality) return;
+    if (this.quality.id === 'low' || tunnelDark > 0.72) {
+      this._waterReflUniforms.uWaterActive.value = 0.0;
+      return;
+    }
+    const wInfo = getZoneWaterInfo(carZ);
+    if (!wInfo || wInfo.kind === 'none') {
+      this._waterReflUniforms.uWaterActive.value = 0.0;
+      return;
+    }
+    const wY = wInfo.worldY;
+    // Skip if camera is below water plane
+    if (camera.position.y <= wY + 0.15) {
+      this._waterReflUniforms.uWaterActive.value = 0.0;
+      return;
+    }
+
+    const rCam = this._reflCamera;
+    rCam.fov = camera.fov;
+    rCam.aspect = camera.aspect;
+    rCam.near = camera.near;
+    rCam.far = camera.far;
+    rCam.updateProjectionMatrix();
+
+    // Mirror camera position & look direction across y = wY
+    this._reflTmpV.copy(camera.position);
+    this._reflTmpV.y = 2 * wY - this._reflTmpV.y;
+    camera.getWorldDirection(this._reflTmpDir);
+    this._reflTmpDir.y = -this._reflTmpDir.y;
+    this._reflTargetPt.copy(this._reflTmpV).add(this._reflTmpDir);
+
+    rCam.position.copy(this._reflTmpV);
+    rCam.up.set(0, 1, 0);
+    rCam.lookAt(this._reflTargetPt);
+    rCam.updateMatrixWorld(true);
+
+    // Projective texture matrix mapping world pos -> reflection UV [0..1]
+    this._reflMatrix.set(
+      0.5, 0.0, 0.0, 0.5,
+      0.0, 0.5, 0.0, 0.5,
+      0.0, 0.0, 0.5, 0.5,
+      0.0, 0.0, 0.0, 1.0
+    );
+    this._reflMatrix.multiply(rCam.projectionMatrix);
+    this._reflMatrix.multiply(rCam.matrixWorldInverse);
+    this._waterReflUniforms.uWaterActive.value = 1.0;
+
+    // Render reflected scene into offscreen HalfFloat target without re-rendering shadows
+    const prevTarget = renderer.getRenderTarget();
+    const prevShadowAuto = renderer.shadowMap.autoUpdate;
+    const prevClips = renderer.clippingPlanes;
+    const prevLocalClip = renderer.localClippingEnabled;
+    const prevLakeVis = this.lakeMesh.visible;
+    const prevTone = renderer.toneMapping;
+
+    this._reflPlane.set(new THREE.Vector3(0, 1, 0), -wY);
+    this.lakeMesh.visible = false;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.clippingPlanes = [this._reflPlane];
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setRenderTarget(this._reflTarget);
+    renderer.clear();
+    renderer.render(this.scene, rCam);
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.toneMapping = prevTone;
+    renderer.clippingPlanes = prevClips;
+    renderer.localClippingEnabled = prevLocalClip;
+    renderer.shadowMap.autoUpdate = prevShadowAuto;
+    this.lakeMesh.visible = prevLakeVis;
+  }
+
   dispose() {
     this._clearDynamicWorld();
     const seenTex = new Set();
     disposeObjectTextures(this._rawAsphalt, seenTex);
     disposeObjectTextures(this._rawGuardrail, seenTex);
     disposeObjectTextures(this._rawTerrainDetail, seenTex);
+    if (this._reflTarget) {
+      this._reflTarget.dispose();
+      this._reflTarget = null;
+    }
     disposeObjectTextures(this._rawWaterBump, seenTex);
+    disposeObjectTextures(this._rawWaterNormal, seenTex);
     disposeObjectTextures(this._cloudTex, seenTex);
     disposeObjectTextures(this._lampPoolTex, seenTex);
 
