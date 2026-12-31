@@ -1,7 +1,10 @@
+const MAX_MASTER_GAIN = 0.22;
+
 export class EngineAudio {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.volume = 0.72; // ~0.16 default gain (0..1 range)
     this.ready = false;
   }
 
@@ -17,7 +20,7 @@ export class EngineAudio {
     this.ctx = ctx;
 
     this.master = ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.16;
+    this.master.gain.value = this.muted ? 0 : this.volume * MAX_MASTER_GAIN;
     this.master.connect(ctx.destination);
 
     // Rich flat-6 / V8 dual-oscillator synth
@@ -71,10 +74,21 @@ export class EngineAudio {
     this.ready = true;
   }
 
+  setVolume(vol) {
+    const v = Math.max(0, Math.min(1, Number(vol)));
+    if (!Number.isFinite(v)) return;
+    this.volume = v;
+    if (v === 0) this.muted = true;
+    else if (this.muted) this.muted = false;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume * MAX_MASTER_GAIN, this.ctx.currentTime, 0.03);
+    }
+  }
+
   setMuted(muted) {
     this.muted = muted;
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.16, this.ctx.currentTime, 0.04);
+      this.master.gain.setTargetAtTime(muted ? 0 : this.volume * MAX_MASTER_GAIN, this.ctx.currentTime, 0.04);
     }
   }
 

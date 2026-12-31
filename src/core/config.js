@@ -932,7 +932,6 @@ export function sampleTerrainOffsetY(lateral, z) {
 }
 
 export function detectDefaultQuality() {
-  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  if (isMobile) return 'low';
-  return 'medium';
+  // Fastest initial load & highest FPS by default on both desktop and mobile; users can step up to MED/HIGH/ULTRA anytime
+  return 'low';
 }

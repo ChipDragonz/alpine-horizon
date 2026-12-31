@@ -172,11 +172,14 @@ export function createUI(callbacks) {
   };
 
   window.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (keyMap[e.code]) {
       input[keyMap[e.code]] = true;
       e.preventDefault();
     }
     if (e.repeat) return;
+    if (e.code === 'KeyN') toggleRadioPanel();
     if (e.code === 'KeyB') callbacks.onCycleMap();
     if (e.code === 'KeyC') callbacks.onCycleCamera();
     if (e.code === 'KeyT') callbacks.onCycleTime();
@@ -197,6 +200,8 @@ export function createUI(callbacks) {
   });
 
   window.addEventListener('keyup', (e) => {
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (keyMap[e.code]) input[keyMap[e.code]] = false;
   });
 
@@ -237,6 +242,7 @@ export function createUI(callbacks) {
   let tiltGotData = false;
   let tiltCheckTimer = null;
   let smoothTilt = 0;
+  let pendingRadioUrl = '';
 
   function showUiToast(text) {
     if (!els.toastArea) return;
@@ -339,6 +345,180 @@ export function createUI(callbacks) {
     applyStrings();
   };
 
+  // Collapsible YouTube / Spotify Mini Radio Player (keeps iframe mounted when hidden!)
+  const RADIO_STORAGE_KEY = 'alpine_horizon_radio_url';
+  const radioToggleBtn = document.getElementById('radioToggleBtn');
+  const radioPanel = document.getElementById('radioPanel');
+  const radioMinBtn = document.getElementById('radioMinBtn');
+  const radioClearBtn = document.getElementById('radioClearBtn');
+  const radioForm = document.getElementById('radioForm');
+  const radioUrlInput = document.getElementById('radioUrlInput');
+  const radioEmbedWrap = document.getElementById('radioEmbedWrap');
+  const radioIframe = document.getElementById('radioIframe');
+  const radioEmpty = document.getElementById('radioEmpty');
+
+  function toggleRadioPanel(forceOpen) {
+    if (!radioPanel) return;
+    const isHidden = radioPanel.classList.contains('hidden');
+    const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : isHidden;
+    radioPanel.classList.toggle('hidden', !shouldOpen);
+    if (shouldOpen) {
+      if (pendingRadioUrl && radioIframe && !radioIframe.src) {
+        applyRadioUrl(pendingRadioUrl, false, false);
+        pendingRadioUrl = '';
+      }
+      input.gas = false;
+      input.brake = false;
+      input.left = false;
+      input.right = false;
+      input.drift = false;
+      input.nitro = false;
+    }
+  }
+
+  function parseRadioEmbedUrl(raw, autoplay = true) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    try {
+      const u = new URL(s.startsWith('http') ? s : `https://${s}`);
+      const host = u.hostname.replace(/^www\./, '').toLowerCase();
+
+      // Spotify playlist / album / track / episode / show
+      if (host === 'open.spotify.com') {
+        const m = u.pathname.match(/\/(playlist|album|track|episode|show)\/([A-Za-z0-9]+)/);
+        if (m) {
+          return {
+            kind: 'spotify',
+            src: `https://open.spotify.com/embed/${m[1]}/${m[2]}?utm_source=generator&theme=0`,
+          };
+        }
+      }
+
+      // YouTube / YouTube Music (ignore YouTube auto-Mix "RD..." lists which break videoseries embeds!)
+      if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
+        const ap = autoplay ? '&autoplay=1' : '';
+        const listId = u.searchParams.get('list');
+        const isEmbeddableList =
+          listId &&
+          /^(PL|OLAK5uy_|UU|FL|AL)[A-Za-z0-9_-]+$/.test(listId);
+        let vidId = '';
+        if (host === 'youtu.be') {
+          vidId = u.pathname.replace(/^\//, '').split('/')[0];
+        } else if (u.pathname.startsWith('/embed/')) {
+          vidId = u.pathname.split('/')[2] || '';
+        } else {
+          vidId = u.searchParams.get('v') || '';
+        }
+        // Prefer single video embed when a real video ID is paired with an auto-Mix (RD) list
+        if (isEmbeddableList && !vidId) {
+          return {
+            kind: 'youtube',
+            src: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}&rel=0${ap}`,
+          };
+        }
+        if (vidId && /^[A-Za-z0-9_-]{6,}$/.test(vidId)) {
+          const listParam = isEmbeddableList ? `&list=${encodeURIComponent(listId)}` : '';
+          return {
+            kind: 'youtube',
+            src: `https://www.youtube.com/embed/${encodeURIComponent(vidId)}?rel=0${listParam}${ap}`,
+          };
+        }
+        if (listId && /^[A-Za-z0-9_-]+$/.test(listId)) {
+          return {
+            kind: 'youtube',
+            src: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}&rel=0${ap}`,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function applyRadioUrl(raw, save = true, autoplay = true) {
+    if (!radioIframe || !radioEmbedWrap || !radioEmpty) return false;
+    const parsed = parseRadioEmbedUrl(raw, autoplay);
+    if (!parsed) {
+      if (raw && raw.trim()) {
+        showUiToast(lang === 'vi' ? 'Link YouTube / Spotify chưa hợp lệ' : 'Invalid YouTube / Spotify URL');
+      }
+      return false;
+    }
+    radioIframe.src = parsed.src;
+    radioEmbedWrap.classList.remove('hidden');
+    radioEmbedWrap.classList.toggle('spotify', parsed.kind === 'spotify');
+    radioEmpty.classList.add('hidden');
+    radioToggleBtn?.classList.add('playing');
+    if (radioUrlInput) radioUrlInput.value = raw.trim();
+    if (save) {
+      try {
+        localStorage.setItem(RADIO_STORAGE_KEY, raw.trim());
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return true;
+  }
+
+  function clearRadio() {
+    if (radioIframe) radioIframe.src = '';
+    radioEmbedWrap?.classList.add('hidden');
+    radioEmbedWrap?.classList.remove('spotify');
+    radioEmpty?.classList.remove('hidden');
+    radioToggleBtn?.classList.remove('playing');
+    if (radioUrlInput) radioUrlInput.value = '';
+    try {
+      localStorage.removeItem(RADIO_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // Volume slider + quick mute button (synced with EngineAudio & persisted in localStorage)
+  const volQuickBtn = document.getElementById('volQuickBtn');
+  const volQuickIcon = document.getElementById('volQuickIcon');
+  const volMuteBtn = document.getElementById('volMuteBtn');
+  const volSlider = document.getElementById('volSlider');
+  const volPct = document.getElementById('volPct');
+
+  function syncVolumeUI(vol01, muted) {
+    const pct = Math.round(Math.max(0, Math.min(1, vol01)) * 100);
+    if (volSlider) volSlider.value = String(muted ? 0 : pct);
+    if (volPct) volPct.textContent = muted ? '0%' : `${pct}%`;
+    if (volQuickIcon) volQuickIcon.textContent = muted || pct === 0 ? '🔇' : pct < 45 ? '🔉' : '🔊';
+    volQuickBtn?.classList.toggle('muted', Boolean(muted || pct === 0));
+    volMuteBtn?.classList.toggle('muted', Boolean(muted || pct === 0));
+    if (volMuteBtn) volMuteBtn.textContent = muted || pct === 0 ? 'MUTE' : 'SFX';
+  }
+
+  volQuickBtn?.addEventListener('click', () => callbacks.onToggleMute());
+  volMuteBtn?.addEventListener('click', () => callbacks.onToggleMute());
+  volSlider?.addEventListener('input', () => {
+    const v = Number(volSlider.value) / 100;
+    callbacks.onSetVolume?.(v);
+  });
+
+  radioToggleBtn?.addEventListener('click', () => toggleRadioPanel());
+  radioMinBtn?.addEventListener('click', () => toggleRadioPanel(false));
+  radioClearBtn?.addEventListener('click', clearRadio);
+  radioForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (applyRadioUrl(radioUrlInput?.value || '')) {
+      showUiToast(lang === 'vi' ? 'Đã tải Radio • Bấm N để thu gọn' : 'Radio loaded • Press N to hide');
+    }
+  });
+
+  try {
+    const savedRadio = localStorage.getItem(RADIO_STORAGE_KEY);
+    if (savedRadio) {
+      pendingRadioUrl = savedRadio;
+      if (radioUrlInput) radioUrlInput.value = savedRadio;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
   els.startBtn?.addEventListener('click', () => callbacks.onStart());
   els.retryBtn?.addEventListener('click', () => callbacks.onRestart());
   els.mapBtn?.addEventListener('click', () => callbacks.onCycleMap());
@@ -365,6 +545,7 @@ export function createUI(callbacks) {
       els.minimapWrap?.classList.toggle('hidden', !visible);
       els.cluster?.classList.toggle('hidden', !visible);
       els.touchControls?.classList.toggle('hidden', !visible);
+      if (!visible) radioPanel?.classList.add('hidden');
     },
     setOverlayVisible(visible, resuming = false) {
       lastState.resuming = resuming;
@@ -447,10 +628,15 @@ export function createUI(callbacks) {
       const s = STRINGS[lang];
       if (els.lightBtn) els.lightBtn.textContent = on ? s.lightsOn : s.lightsOff;
     },
-    setMuteIcon(muted) {
+    setMuteIcon(muted, vol01) {
       lastState.muted = muted;
       const s = STRINGS[lang];
       if (els.muteBtn) els.muteBtn.textContent = muted ? s.mute : s.sfx;
+      syncVolumeUI(vol01 ?? (Number(volSlider?.value || 72) / 100), muted);
+    },
+    setVolumeUI(vol01, muted) {
+      lastState.muted = muted;
+      syncVolumeUI(vol01, muted);
     },
     setPaintIndex(idx) {
       swatchBtns.forEach((b, i) => b.classList.toggle('active', i === idx));

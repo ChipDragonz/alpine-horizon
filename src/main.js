@@ -282,6 +282,19 @@ function restartRun() {
   ui.setCameraLabel(CAMERA_MODES[cameraIndex]);
 }
 
+const VOL_STORAGE_KEY = 'alpine_horizon_volume';
+try {
+  const savedVol = localStorage.getItem(VOL_STORAGE_KEY);
+  if (savedVol !== null) {
+    const parsed = Number(savedVol);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+      audio.setVolume(parsed);
+    }
+  }
+} catch {
+  // ignore storage errors
+}
+
 const ui = createUI({
   onStart() {
     audio.unlock();
@@ -338,8 +351,20 @@ const ui = createUI({
   },
   onToggleMute() {
     audio.unlock();
-    audio.setMuted(!audio.muted);
-    ui.setMuteIcon(audio.muted);
+    const nextMuted = !audio.muted;
+    audio.setMuted(nextMuted);
+    if (!nextMuted && audio.volume === 0) audio.setVolume(0.72);
+    ui.setMuteIcon(audio.muted, audio.volume);
+  },
+  onSetVolume(vol01) {
+    audio.unlock();
+    audio.setVolume(vol01);
+    ui.setVolumeUI(audio.volume, audio.muted);
+    try {
+      localStorage.setItem(VOL_STORAGE_KEY, String(audio.volume));
+    } catch {
+      // ignore storage errors
+    }
   },
   onCycleQuality() {
     const next = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityId) + 1) % QUALITY_ORDER.length];
@@ -354,6 +379,7 @@ applyTimePreset(timeIndex);
 applyMap(MAP_OPTIONS[mapIndex].id, false);
 ui.setQualityLabel(quality.id, quality.label);
 ui.setCameraLabel(CAMERA_MODES[cameraIndex]);
+ui.setVolumeUI(audio.volume, audio.muted);
 ui.setHudVisible(false); // Unobstructed full-bleed car showcase on title screen!
 
 window.addEventListener('resize', () => {
@@ -808,10 +834,15 @@ function animate(now) {
     (targetBlur - motionBlurPass.uniforms.uStrength.value) * (1 - Math.exp(-8.0 * dt));
 
   // Slightly dial bloom down inside low quality for peak FPS
+  const useComposer = quality.id !== 'low' || motionBlurPass.uniforms.uStrength.value > 0.001;
   bloomPass.enabled = quality.id !== 'low';
 
-  // Stage 12: Render full HDR pipeline through ACES Filmic OutputPass
-  composer.render();
+  // Fast direct render on default LOW when idle/cruising slow; full HDR EffectComposer on MED/HIGH/ULTRA or high-speed blur!
+  if (useComposer) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
 }
 
 requestAnimationFrame(animate);

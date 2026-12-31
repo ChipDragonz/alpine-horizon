@@ -7,12 +7,25 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
     />
     <title>ALPINE HORIZON</title>
+    <!-- Preload critical 3D assets in parallel with JS bundle for fastest first paint -->
+    <link rel="preload" href="./models/ferrari.glb" as="fetch" crossorigin />
+    <link rel="preload" href="./draco/gltf/draco_decoder.wasm" as="fetch" crossorigin />
+    <link rel="preload" href="./models/ferrari_ao.png" as="image" />
+    <!-- Non-blocking fonts so initial render never stalls -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700;1,800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700;1,800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -38,7 +51,71 @@
         <span id="fpsVal" class="fps-tag">-- FPS</span>
       </div>
 
+      <div class="hud-top-actions">
+        <button id="volQuickBtn" class="radio-pill vol-pill" type="button" aria-label="Toggle Sound" title="Mute / Unmute (M)">
+          <span id="volQuickIcon">🔊</span>
+        </button>
+        <button id="radioToggleBtn" class="radio-pill" type="button" aria-label="Toggle Radio Player">
+          <span class="radio-dot"></span>
+          <span>RADIO</span>
+        </button>
+      </div>
     </header>
+
+    <!-- Collapsible Mini YouTube / Spotify Radio Player (shortcut: N) -->
+    <aside id="radioPanel" class="radio-panel hidden" aria-label="Radio Player">
+      <div class="radio-head">
+        <span class="radio-title">RADIO</span>
+        <div class="radio-head-actions">
+          <button id="radioClearBtn" class="radio-icon-btn" type="button" title="Clear">✕</button>
+          <button id="radioMinBtn" class="radio-icon-btn" type="button" title="Minimize (N)">—</button>
+        </div>
+      </div>
+      <form id="radioForm" class="radio-form">
+        <input
+          id="radioUrlInput"
+          class="radio-input"
+          type="url"
+          placeholder="Paste YouTube or Spotify playlist URL..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button class="radio-load-btn" type="submit">LOAD</button>
+      </form>
+      <div class="vol-row">
+        <button id="volMuteBtn" class="vol-mute-btn" type="button" title="Mute / Unmute (M)">SFX</button>
+        <input id="volSlider" class="vol-slider" type="range" min="0" max="100" step="1" value="72" aria-label="Engine & SFX Volume" />
+        <span id="volPct" class="vol-pct">72%</span>
+      </div>
+      <div id="radioEmbedWrap" class="radio-embed-wrap hidden">
+        <iframe
+          id="radioIframe"
+          class="radio-iframe"
+          title="Alpine Horizon Radio"
+          allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+          loading="lazy"
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>
+      </div>
+      <div id="radioEmpty" class="radio-empty">
+        <p class="radio-empty-hint">Find a GTA 6 playlist, copy its link &amp; paste above:</p>
+        <div class="radio-quick-links">
+          <a
+            href="https://www.youtube.com/results?search_query=GTA+6+soundtrack+playlist"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="radio-link-btn"
+          >YouTube</a>
+          <a
+            href="https://open.spotify.com/search/GTA%206%20soundtrack/playlists"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="radio-link-btn"
+          >Spotify</a>
+        </div>
+        <span class="radio-note">Spotify plays 30s previews unless logged in • Press N to hide while music keeps playing</span>
+      </div>
+    </aside>
 
     <div id="toastArea" class="toast-area"></div>
 

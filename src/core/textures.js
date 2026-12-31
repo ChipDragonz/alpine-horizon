@@ -264,15 +264,15 @@ export function createAsphaltPBR(maxAniso = 4) {
       const u = x * invSize;
       const idx = (y * size + x) * 4;
 
-      // Seamless multi-scale fractal tarmac mineral aggregate + domain-warped dew/damp patches
-      const macro = periodicDomainWarpFbm(u, v, 8, 8, 4, 0.08, 17);
-      const ridge = periodicRidgedFbm(u, v, 16, 16, 3, 251);
+      // Seamless multi-scale fractal tarmac mineral aggregate + domain-warped dew/damp patches (fast octave budget)
+      const macro = periodicFbm(u, v, 8, 8, 2, 17);
+      const ridge = periodicRidgedFbm(u, v, 16, 16, 2, 251);
       const med = periodicValueNoise(u, v, 32, 32, 131);
       const fine = hash2Periodic(x, y, size, size, 991);
       const quartz = hash2Periodic(x, y, size, size, 2719);
 
       // Subtle dew/damp sheen patches on asphalt (gives rich glossy reflections under streetlamps & sunset!)
-      const dampNoise = periodicDomainWarpFbm(u, v, 4, 4, 3, 0.14, 619);
+      const dampNoise = periodicDomainWarpFbm(u, v, 4, 4, 2, 0.14, 619);
       const roadLaneMask = smoothstep(0.06, 0.12, u) * (1 - smoothstep(0.88, 0.94, u));
       const dampMask = smoothstep(0.49, 0.72, dampNoise) * roadLaneMask;
 
@@ -487,9 +487,9 @@ export function createTerrainDetailTexture(maxAniso = 4) {
   return finalizeTexture(canvas, { isColor: true, anisotropy: maxAniso });
 }
 
-// Upgraded Terrain PBR bundle: fractal ridged detail albedo + tangent-space normal + roughness
+// Upgraded Terrain PBR bundle: fractal ridged detail albedo + tangent-space normal + roughness (256x256 for 4x faster boot)
 export function createTerrainPBR(maxAniso = 4) {
-  const size = 512;
+  const size = 256;
   const { canvas: mapC, ctx: mapCtx } = makeCanvas(size, size);
   const { canvas: roughC, ctx: roughCtx } = makeCanvas(size, size);
   const mapImg = mapCtx.createImageData(size, size);

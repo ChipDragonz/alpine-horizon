@@ -405,14 +405,8 @@ export class InfiniteWorld {
       uTunnelDark: { value: 0.0 },
     };
 
-    // Planar reflection render target & mirrored camera for realistic lake/ocean reflections (Stage 6)
-    const reflSize = quality.id === 'low' ? 256 : quality.id === 'medium' ? 384 : 512;
-    this._reflTarget = new THREE.WebGLRenderTarget(reflSize, reflSize, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      type: THREE.HalfFloatType,
-      depthBuffer: true,
-    });
+    // Planar reflection render target lazy-allocated when quality !== 'low' (fastest startup on default LOW!)
+    this._reflTarget = null;
     this._reflCamera = new THREE.PerspectiveCamera();
     this._reflMatrix = new THREE.Matrix4();
     this._reflPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -421,14 +415,17 @@ export class InfiniteWorld {
     this._reflTmpUp = new THREE.Vector3();
     this._reflTargetPt = new THREE.Vector3();
     this._waterReflUniforms = {
-      uReflTex: { value: this._reflTarget.texture },
+      uReflTex: { value: null },
       uReflMatrix: { value: this._reflMatrix },
       uReflStrength: { value: 0.72 },
       uWaterTime: { value: 0.0 },
       uWaterSunDir: { value: new THREE.Vector3(0.38, 0.62, -0.68).normalize() },
       uWaterSunColor: { value: new THREE.Color(0xfffaf0) },
-      uWaterActive: { value: 1.0 },
+      uWaterActive: { value: 0.0 },
     };
+    if (quality.id !== 'low') {
+      this._ensureReflectionTarget(quality);
+    }
 
     this._lastSnapZ = null;
     this._lastBiomeKey = '';
@@ -2262,6 +2259,22 @@ export class InfiniteWorld {
     gantry.signMat.needsUpdate = true;
   }
 
+  _isInsideTunnelSpan(chunkIdx, localDist, pad = 0) {
+    const tSpan = getTunnelSpan(chunkIdx);
+    if (tSpan.active && localDist >= tSpan.start - pad && localDist <= tSpan.end + pad) {
+      return true;
+    }
+    if (pad > 0 && localDist < pad && chunkIdx > 1) {
+      const prevSpan = getTunnelSpan(chunkIdx - 1);
+      if (prevSpan.active && prevSpan.end >= CHUNK_LEN - pad) return true;
+    }
+    if (pad > 0 && localDist > CHUNK_LEN - pad) {
+      const nextSpan = getTunnelSpan(chunkIdx + 1);
+      if (nextSpan.active && nextSpan.start <= pad) return true;
+    }
+    return false;
+  }
+
   _updateGantries(carZ) {
     const baseSlot = Math.floor(-carZ / GANTRY_SPACING);
     for (let i = 0; i < this._gantries.length; i++) {
@@ -2271,9 +2284,9 @@ export class InfiniteWorld {
         gantry.slotIdx = slot;
         const gz = -slot * GANTRY_SPACING;
         const { primary, localDist } = getZoneStateAt(gz);
-        // Never place overhead gantries inside tunnels, steel arch bridges, or floating over water/abyss!
+        // Never place overhead gantries inside multi-km tunnels, steel arch bridges, or floating over water/abyss!
         const unsafe =
-          (primary.hasTunnel && localDist >= TUNNEL_START - 25 && localDist <= TUNNEL_END + 25) ||
+          this._isInsideTunnelSpan(primary.idx, localDist, 40) ||
           (primary.hasArch && Math.abs(localDist - ARCH_CENTER) < ARCH_SPAN_HALF + 32) ||
           primary.zone === 'lake_causeway' ||
           primary.zone === 'cliffside_drop';
@@ -2642,8 +2655,7 @@ export class InfiniteWorld {
         const z = slot * this.chevronSpacing;
         const curv = (roadSlopeX(z - 4) - roadSlopeX(z + 4)) / 8;
         const zState = getZoneStateAt(z);
-        const tSpan = getTunnelSpan(zState.primary.idx);
-        const inTun = tSpan.active && zState.localDist >= tSpan.start - 6 && zState.localDist <= tSpan.end + 6;
+        const inTun = this._isInsideTunnelSpan(zState.primary.idx, zState.localDist, 28);
         if (Math.abs(curv) < 0.0085 || inTun) {
           _mat4.makeScale(0, 0, 0);
           this.chevronMesh.setMatrixAt(idx, _mat4);
@@ -3400,7 +3412,7 @@ export class InfiniteWorld {
         !primary.hasWindFarm ||
         primary.zone === 'lake_causeway' ||
         primary.zone === 'deep_gorge' ||
-        (primary.hasTunnel && localDist >= TUNNEL_START - 50 && localDist <= TUNNEL_END + 50)
+        this._isInsideTunnelSpan(primary.idx, localDist, 50)
       ) {
         this._windTransforms[idx] = null;
         _mat4.makeScale(0, 0, 0);
@@ -3951,7 +3963,7 @@ export class InfiniteWorld {
     this._weatherTime += dt;
     const zState = getZoneStateAt(safeZ);
     const zone = zState.primary.zone;
-    const inTunnel = zState.primary.hasTunnel && zState.localDist >= TUNNEL_START && zState.localDist <= TUNNEL_END;
+    const inTunnel = this._isInsideTunnelSpan(zState.primary.idx, zState.localDist, 0);
     const localBiome =
       this.forcedBiomeId && this.forcedBiomeId !== 'auto'
         ? this.forcedBiomeId
@@ -3988,13 +4000,27 @@ export class InfiniteWorld {
     }
   }
 
+  _ensureReflectionTarget(quality) {
+    if (this._reflTarget) return this._reflTarget;
+    const reflSize = quality?.id === 'medium' ? 384 : 512;
+    this._reflTarget = new THREE.WebGLRenderTarget(reflSize, reflSize, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+    });
+    this._waterReflUniforms.uReflTex.value = this._reflTarget.texture;
+    return this._reflTarget;
+  }
+
   // Stage 6: Real-time Planar Reflection render pass for ocean / fjord lake surfaces
   renderPlanarReflection(renderer, camera, carZ, tunnelDark = 0) {
-    if (!this._reflTarget || !this.lakeMesh || !this.quality) return;
+    if (!this.lakeMesh || !this.quality) return;
     if (this.quality.id === 'low' || tunnelDark > 0.72) {
       this._waterReflUniforms.uWaterActive.value = 0.0;
       return;
     }
+    this._ensureReflectionTarget(this.quality);
     const wInfo = getZoneWaterInfo(carZ);
     if (!wInfo || wInfo.kind === 'none') {
       this._waterReflUniforms.uWaterActive.value = 0.0;
